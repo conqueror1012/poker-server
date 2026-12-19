@@ -55,6 +55,42 @@ function kvSave() {
   }, 400);
 }
 
+/* LoL 风格段位：积分越高段位越高 */
+const TIERS = [
+  { name: '王者', min: 3300, color: '#f0c674' },
+  { name: '宗师', min: 2800, color: '#ff8d86' },
+  { name: '大师', min: 2400, color: '#c58bff' },
+  { name: '钻石', min: 2000, color: '#7fd6ff' },
+  { name: '白金', min: 1700, color: '#9ef0bd' },
+  { name: '黄金', min: 1400, color: '#f0d49d' },
+  { name: '白银', min: 1100, color: '#cfd8dc' },
+  { name: '青铜', min: 800, color: '#c89a6b' },
+  { name: '黑铁', min: 0, color: '#9aa7b4' }
+];
+function tierOf(points) { return TIERS.find(t => points >= t.min) || TIERS[TIERS.length - 1]; }
+function normUser(u) {
+  if (!u) return;
+  u.avatar = u.avatar || '😀';
+  u.region = u.region || '其他';
+  u.playMs = u.playMs || 0;
+  u.hands = u.hands || 0;
+  u.decisions = u.decisions || 0;
+  u.lossSum = u.lossSum || 0;
+  u.wonHands = u.wonHands || 0;
+  u.points = typeof u.points === 'number' ? u.points : 1000;
+  return u;
+}
+function publicUser(k, u) {
+  normUser(u);
+  const tier = tierOf(u.points);
+  return {
+    user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
+    playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
+    lossSum: u.lossSum, avgLoss: u.decisions ? Math.round(u.lossSum / u.decisions * 10) / 10 : 0,
+    points: u.points, tier: tier.name, color: tier.color, online: false
+  };
+}
+
 function sha(str) { return crypto.createHash('sha256').update(String(str)).digest('hex'); }
 function pwHash(pw, salt) { return sha(salt + ':' + pw); }
 function newSalt() { return crypto.randomBytes(8).toString('hex'); }
@@ -136,10 +172,13 @@ function handleApi(req, res, url, query) {
       const pass = String(b.pass || '');
       const nick = String(b.nick || user).trim().slice(0, 12);
       const code = String(b.code || '').trim().toUpperCase();
+      const avatar = String(b.avatar || '😀').slice(0, 8);
+      const region = String(b.region || '其他').slice(0, 16);
       if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '昵称要 2–12 个字符' });
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '昵称只能用中文、字母、数字、下划线' });
       if (pass.length < 8 || pass.length > 20) return json(res, 200, { ok: false, err: '密码要 8–20 位' });
       if (!/[A-Za-z]/.test(pass) || !/[0-9]/.test(pass)) return json(res, 200, { ok: false, err: '密码必须同时包含字母和数字' });
+      if (b.agree !== true) return json(res, 200, { ok: false, err: '请先勾选并阅读练习声明' });
       // 昵称唯一（不区分大小写）；账号 key 沿用昵称
       const dup = Object.keys(db.users).some(k => k.toLowerCase() === user.toLowerCase());
       if (dup) return json(res, 200, { ok: false, err: '昵称重复，请重新注册' });
@@ -148,7 +187,10 @@ function handleApi(req, res, url, query) {
       if (st === 'used') return json(res, 200, { ok: false, err: '邀请码已被使用过，只能用一次' });
       if (st === 'expired') return json(res, 200, { ok: false, err: '邀请码超过 24 小时，已失效' });
       const salt = newSalt();
-      db.users[user] = { nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code };
+      db.users[user] = {
+        nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code,
+        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0, points: 1000
+      };
       db.invites[code].used = true;
       db.invites[code].usedBy = user;
       db.invites[code].usedAt = now;
@@ -177,9 +219,10 @@ function handleApi(req, res, url, query) {
     if (url === '/api/heartbeat') {
       const s = sessions.get(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); }
       s.hb = now;
-      const u = db.users[s.user] || {};
-      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player' });
+      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region });
     }
 
     if (url === '/api/logout') {
@@ -189,14 +232,17 @@ function handleApi(req, res, url, query) {
 
     if (url === '/api/admin/players') {
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
       const list = Object.keys(db.users).map(k => {
         const u = db.users[k];
-        const live = sessionsOf(k).filter(s => sessOnline(s));
-        return {
-          user: k, nick: u.nick || k, role: u.role || 'player',
-          online: live.length > 0, created: u.created || 0, lastLogin: u.lastLogin || 0,
-          invite: u.invite || '', devices: live.length
-        };
+        const pub = publicUser(k, u);
+        pub.role = u.role || 'player';
+        pub.online = liveSet.has(k);
+        pub.created = u.created || 0;
+        pub.lastLogin = u.lastLogin || 0;
+        pub.invite = u.invite || '';
+        pub.devices = sessionsOf(k).filter(x => sessOnline(x)).length;
+        return pub;
       }).sort((a, b2) => (b2.lastLogin || b2.created) - (a.lastLogin || a.created));
       return json(res, 200, { ok: true, list, online: list.filter(x => x.online).length });
     }
@@ -225,6 +271,45 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, list });
     }
 
+    if (url === '/api/me') {
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = publicUser(s.user, db.users[s.user]);
+      const live = sessionsOf(s.user).filter(x => sessOnline(x));
+      u.online = live.length > 0;
+      return json(res, 200, { ok: true, me: u });
+    }
+    if (url === '/api/handResult') {
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const hands = Math.max(0, Math.min(200, Number(b.hands) || 0));
+      const decisions = Math.max(0, Math.min(2000, Number(b.decisions) || 0));
+      const lossSum = Math.max(0, Number(b.lossSum) || 0);
+      const wonHands = Math.max(0, Math.min(200, Number(b.wonHands) || 0));
+      const delta = Math.max(-300, Math.min(300, Number(b.delta) || 0));
+      u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
+      u.points = Math.max(0, Math.round(u.points + delta));
+      saveDb();
+      const tier = tierOf(u.points);
+      return json(res, 200, { ok: true, points: u.points, tier: tier.name, color: tier.color, hands: u.hands });
+    }
+    if (url === '/api/leaderboard') {
+      const rows = Object.keys(db.users).map(k => publicUser(k, db.users[k]));
+      const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
+      rows.forEach(r => { r.online = liveSet.has(r.user); });
+      rows.sort((a, b2) => b2.points - a.points);
+      return json(res, 200, { ok: true, list: rows.slice(0, 50) });
+    }
+    if (url === '/api/rooms') {
+      const list = [];
+      rooms.forEach(room => {
+        if (room.pass && room.pass.length) return;   // 公开房（无密码）才出现在大厅
+        const humans = room.seats.filter(x => x.kind === 'human').length;
+        list.push({ code: room.code, owner: room.seats[0] ? room.seats[0].name : '房主', seats: room.seats.length, humans });
+      });
+      return json(res, 200, { ok: true, list });
+    }
     json(res, 404, { ok: false, err: 'unknown api' });
   });
 }
@@ -288,7 +373,10 @@ function roomView(room) {
     t: 'lobby',
     code: room.code,
     started: !!room.started,
-    seats: room.seats.map((s, i) => ({ seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: room.seats[room.seats.length - 1] && s.id === room.hostId }))
+    public: !(room.pass && room.pass.length),
+    owner: room.seats[0] ? room.seats[0].name : '房主',
+    passSet: !!(room.pass && room.pass.length),
+    seats: room.seats.map((s, i) => ({ seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId }))
   };
 }
 
@@ -361,7 +449,6 @@ function handle(c, m) {
     const code = String(m.room || '').trim().toUpperCase();
     const pass = String(m.pass || '');
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
-    if (pass.length < 1) { send(c, { t: 'err', msg: '请设置房间密码' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
     const room = { code, pass, hostId: c.id, started: false, seats: [], clients: new Map() };
@@ -378,8 +465,8 @@ function handle(c, m) {
   if (t === 'join') {
     const code = String(m.room || '').trim().toUpperCase();
     const room = rooms.get(code);
-    if (!room) { send(c, { t: 'err', msg: '房间不存在，确认房主已经创建' }); return; }
-    if (room.pass !== String(m.pass || '')) { send(c, { t: 'err', msg: '密码不对' }); return; }
+    if (!room) { send(c, { t: 'err', msg: '房间不存在，从公开大厅选一个，或确认房间号' }); return; }
+    if (room.pass && room.pass !== String(m.pass || '')) { send(c, { t: 'err', msg: '密码不对' }); return; }
     if (room.started) { send(c, { t: 'err', msg: '这局已经开始了' }); return; }
     const seat = room.seats.findIndex(s => s.kind === 'empty');
     if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了' }); return; }
@@ -394,6 +481,13 @@ function handle(c, m) {
   const room = c.room && rooms.get(c.room);
   if (!room) { send(c, { t: 'err', msg: '先在房间里（创建或加入）' }); return; }
   const isHost = room.hostId === c.id;
+
+  if (t === 'setPass') {
+    if (!isHost) return;
+    room.pass = String(m.pass || '').slice(0, 20);
+    broadcastRoom(room, roomView(room));
+    return;
+  }
 
   if (t === 'close') {                      // 房主关房
     if (!isHost) return;
