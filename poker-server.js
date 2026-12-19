@@ -1,89 +1,471 @@
-const express = require('express');
+#!/usr/bin/env node
+/* 德州扑克 · 局域网房间服务器（Node 18+，零依赖）
+ * 用法：node poker-server.js [端口]
+ * 房主电脑运行后，同一 WiFi 的朋友用手机浏览器打开 http://<房主内网IP>:8787 即可进入房间
+ */
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const app = express();
-app.use(express.json());
+const crypto = require('crypto');
 
-// 持久化目录
-const DATA_ROOT = process.env.PK_DATA_DIR || path.join(__dirname, 'data');
-const ACCOUNT_FILE = path.join(DATA_ROOT, 'accounts.json');
+const PORT = Number(process.argv[2] || process.env.PORT || 8787);
+// 自动找游戏页面：和服务器同目录 / 上一级目录 / 项目的 dev 构建产物
+const HTML_CANDIDATES = [
+  path.join(__dirname, '德州扑克.html'),
+  path.join(__dirname, '..', '德州扑克.html'),
+  path.join(__dirname, '..', 'poker.html'),
+  path.join(process.cwd(), '德州扑克.html')
+];
+const HTML = HTML_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch (e) { return false; } }) || HTML_CANDIDATES[1];
 
-if (!fs.existsSync(DATA_ROOT)) {
-  fs.mkdirSync(DATA_ROOT, { recursive: true });
+
+/* --------------------------- 账号 / 邀请码 API --------------------------- */
+const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // 云平台可挂持久卷：PK_DATA_DIR=/data
+const DB_FILE = path.join(DATA_DIR, 'accounts.json');
+const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
+const INVITE_TTL = 24 * 3600 * 1000;
+let db = { users: {}, invites: {} };
+
+/* 可选：把账号存到云端 KV（Upstash Redis REST），解决免费实例磁盘临时的问题
+   环境变量：PK_KV_URL=https://xxx.upstash.io   PK_KV_TOKEN=xxxx             */
+const KV_URL = (process.env.PK_KV_URL || '').replace(/\/+$/, '');
+const KV_TOKEN = process.env.PK_KV_TOKEN || '';
+const KV_ON = !!(KV_URL && KV_TOKEN);
+async function kvLoad() {
+  if (!KV_ON || typeof fetch !== 'function') return null;
+  try {
+    const r = await fetch(KV_URL + '/get/poker_accounts', { headers: { Authorization: 'Bearer ' + KV_TOKEN } });
+    const j = await r.json();
+    if (j && j.result) return JSON.parse(j.result);
+  } catch (e) { console.log('[kv] 读取失败', e.message); }
+  return null;
+}
+let kvTimer = 0;
+function kvSave() {
+  if (!KV_ON || typeof fetch !== 'function') return;
+  clearTimeout(kvTimer);
+  kvTimer = setTimeout(async () => {
+    try {
+      await fetch(KV_URL + '/set/poker_accounts', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + KV_TOKEN, 'Content-Type': 'text/plain' },
+        body: JSON.stringify(db)
+      });
+    } catch (e) { console.log('[kv] 写入失败', e.message); }
+  }, 400);
 }
 
-let accounts = {};
+function sha(str) { return crypto.createHash('sha256').update(String(str)).digest('hex'); }
+function pwHash(pw, salt) { return sha(salt + ':' + pw); }
+function newSalt() { return crypto.randomBytes(8).toString('hex'); }
 
-// 加载账号
-function loadAccounts() {
-  if (fs.existsSync(ACCOUNT_FILE)) {
-    try {
-      accounts = JSON.parse(fs.readFileSync(ACCOUNT_FILE, 'utf8'));
-    } catch {
-      accounts = {};
-    }
-  }
-  // 内置管理员
-  if (!accounts.admin) {
-    accounts.admin = {
-      pass: 'Lwq30885',
-      role: 'admin'
-    };
-    saveAccounts();
+function saveDb() {
+  kvSave();
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db, null, 1));
+    fs.renameSync(DB_FILE + '.tmp', DB_FILE);
+  } catch (e) { console.log('[db] 写入失败', e.message); }
+}
+async function loadDb() {
+  try { const o = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); if (o && o.users) db = o; } catch (e) {}
+  const remote = await kvLoad();
+  if (remote && remote.users && Object.keys(remote.users).length) { db = remote; console.log('[kv] 已从云端 KV 载入 ' + Object.keys(db.users).length + ' 个账号'); }
+  if (!db.users) db.users = {};
+  if (!db.invites) db.invites = {};
+  if (!db.users.admin) {
+    const salt = newSalt();
+    db.users.admin = { nick: 'admin', role: 'admin', salt, pw: pwHash('Lwq30885', salt), created: Date.now(), lastLogin: 0 };
+    saveDb();
     console.log('[db] 已创建管理员账号 admin / Lwq30885（请登录后尽快改密码）');
   }
 }
-function saveAccounts() {
-  fs.writeFileSync(ACCOUNT_FILE, JSON.stringify(accounts, null, 2));
+const sessions = new Map();   // token -> {user, at, hb}
+function sessOnline(s) { return s && (Date.now() - s.hb) < ONLINE_TTL; }
+function sessionsOf(user) { const out = []; sessions.forEach(s => { if (s.user === user) out.push(s); }); return out; }
+
+const CODE_ALPHABET = 'ACDEFGHJKLMNPQRSTUVWXY23456789';
+function genCode() {
+  let c = '';
+  for (let i = 0; i < 6; i++) c += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  return c;
 }
-loadAccounts();
+function inviteState(code) {
+  const iv = db.invites[code];
+  if (!iv) return 'none';
+  if (iv.used) return 'used';
+  if (Date.now() > iv.exp) return 'expired';
+  return 'valid';
+}
 
-// ========== 健康检测（重点） ==========
-app.get('/api/ping', (req, res) => {
-  res.json({ ok: true });
-});
+function json(res, code, obj) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'content-type',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+function readBody(req, cb) {
+  let buf = '';
+  req.on('data', d => { buf += d; if (buf.length > 8192) req.destroy(); });
+  req.on('end', () => { try { cb(JSON.parse(buf || '{}')); } catch (e) { cb({}); } });
+}
+function adminByToken(t) {
+  const s = t && sessions.get(t);
+  if (!s) return null;
+  const u = db.users[s.user];
+  if (!u || u.role !== 'admin') return null;
+  return u;
+}
 
-// 首页提示页面
-app.get('/', (req, res) => {
-  res.send(`
-  <html style="background:#111;color:#eee;font-family:system-ui;padding:32px;">
-    <h1>账号服务器已在运行</h1>
-    <p>这个地址只提供账号 / 邀请码接口，游戏页面请用豆包里的链接打开，然后在登录页点「服务器」把它填进去</p>
-    <p>健康检查：<a href="/api/ping">/api/ping</a></p>
-  </html>
-  `);
-});
+function handleApi(req, res, url, query) {
+  if (req.method === 'OPTIONS') { json(res, 200, {}); return; }   // 预检：必须带 CORS 头，而且 204 不能带 body
+  if (url === '/api/ping') { json(res, 200, { ok: true, server: 'poker', time: Date.now() }); return; }
 
-// 登录
-app.post('/api/login', (req, res) => {
-  const { user, pass } = req.body || {};
-  if (!accounts[user] || accounts[user].pass !== pass) {
-    return res.json({ ok: false, err: '账号或密码错误' });
+  readBody(req, b => {
+    const now = Date.now();
+    const t = b.token || '';
+    if (url === '/api/register') {
+      const user = String(b.user || '').trim();
+      const pass = String(b.pass || '');
+      const nick = String(b.nick || user).trim().slice(0, 12);
+      const code = String(b.code || '').trim().toUpperCase();
+      if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '账号需要 2–12 个字符' });
+      if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '账号只能用中英文、数字、下划线' });
+      if (pass.length < 4) return json(res, 200, { ok: false, err: '密码至少 4 位' });
+      if (db.users[user]) return json(res, 200, { ok: false, err: '这个账号已经被注册' });
+      const st = inviteState(code);
+      if (st === 'none') return json(res, 200, { ok: false, err: '邀请码不存在，请向管理员索取' });
+      if (st === 'used') return json(res, 200, { ok: false, err: '邀请码已被使用过，只能用一次' });
+      if (st === 'expired') return json(res, 200, { ok: false, err: '邀请码超过 24 小时，已失效' });
+      const salt = newSalt();
+      db.users[user] = { nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code };
+      db.invites[code].used = true;
+      db.invites[code].usedBy = user;
+      db.invites[code].usedAt = now;
+      saveDb();
+      return json(res, 200, { ok: true });
+    }
+
+    if (url === '/api/login') {
+      const user = String(b.user || '').trim();
+      const pass = String(b.pass || '');
+      const u = db.users[user];
+      if (!u) return json(res, 200, { ok: false, err: '没有这个账号，先注册（需要邀请码）' });
+      if (u.pw !== pwHash(pass, u.salt)) return json(res, 200, { ok: false, err: '密码不对' });
+      // 已登录且没登出 → 拒绝重复登录
+      const live = sessionsOf(user).filter(s => sessOnline(s));
+      if (live.length) {
+        return json(res, 200, { ok: false, code: 'DUP', err: '该账号已在别处登录且未登出，请先在那边退出，或 3 分钟后再试' });
+      }
+      const token = crypto.randomBytes(16).toString('hex');
+      sessions.set(token, { user, at: now, hb: now });
+      u.lastLogin = now;
+      saveDb();
+      return json(res, 200, { ok: true, token, user, nick: u.nick || user, role: u.role || 'player' });
+    }
+
+    if (url === '/api/heartbeat') {
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      s.hb = now;
+      const u = db.users[s.user] || {};
+      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player' });
+    }
+
+    if (url === '/api/logout') {
+      if (t) sessions.delete(t);
+      return json(res, 200, { ok: true });
+    }
+
+    if (url === '/api/admin/players') {
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const list = Object.keys(db.users).map(k => {
+        const u = db.users[k];
+        const live = sessionsOf(k).filter(s => sessOnline(s));
+        return {
+          user: k, nick: u.nick || k, role: u.role || 'player',
+          online: live.length > 0, created: u.created || 0, lastLogin: u.lastLogin || 0,
+          invite: u.invite || '', devices: live.length
+        };
+      }).sort((a, b2) => (b2.lastLogin || b2.created) - (a.lastLogin || a.created));
+      return json(res, 200, { ok: true, list, online: list.filter(x => x.online).length });
+    }
+
+    if (url === '/api/admin/invite') {
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const n = Math.max(1, Math.min(20, Number(b.count) || 1));
+      const made = [];
+      for (let i = 0; i < n; i++) {
+        let c = genCode();
+        while (db.invites[c]) c = genCode();
+        db.invites[c] = { created: now, exp: now + INVITE_TTL, used: false, by: sessions.get(t).user };
+        made.push(c);
+      }
+      saveDb();
+      return json(res, 200, { ok: true, codes: made });
+    }
+
+    if (url === '/api/admin/invites') {
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const list = Object.keys(db.invites).map(c => {
+        const iv = db.invites[c];
+        const st = inviteState(c);
+        return { code: c, created: iv.created, exp: iv.exp, used: !!iv.used, usedBy: iv.usedBy || '', usedAt: iv.usedAt || 0, state: st };
+      }).sort((a, b2) => b2.created - a.created);
+      return json(res, 200, { ok: true, list });
+    }
+
+    json(res, 404, { ok: false, err: 'unknown api' });
+  });
+}
+
+let server;
+
+server = http.createServer((req, res) => {
+  const url = (req.url || '/').split('?')[0];
+  if (url.startsWith('/api/')) { handleApi(req, res, url, ''); return; }
+  if (url === '/health') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+  if (url === '/' || url === '/index.html' || url === '/poker.html') {
+    fs.readFile(HTML, (err, buf) => {
+      if (err) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<!doctype html><meta charset="utf-8"><title>德州扑克账号服务器</title>'
+          + '<body style="font:15px/1.8 -apple-system,sans-serif;padding:28px;background:#0f1714;color:#dbe9e1">'
+          + '<h2>账号服务器已在运行</h2>'
+          + '<p>这个地址只提供账号 / 邀请码接口，游戏页面请用豆包里的链接打开，'
+          + '然后在登录页点「服务器」把它填进去：</p>'
+          + '<p style="font-family:monospace;background:#17241f;padding:10px;border-radius:8px">' + req.headers.host + '</p>'
+          + '<p>健康检查：<a style="color:#7fb0ff" href="/api/ping">/api/ping</a></p></body>');
+        console.log('[提示] 找不到游戏页面，查找过：\n  ' + HTML_CANDIDATES.join('\n  '));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(buf);
+    });
+    return;
   }
-  res.json({ ok: true, role: accounts[user].role || 'player' });
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('not found');
 });
 
-// 注册（需要邀请码逻辑，这里保留基础框架）
-app.post('/api/register', (req, res) => {
-  const { user, pass } = req.body || {};
-  if (!user || !pass) return res.json({ ok: false, err: '参数不全' });
-  if (accounts[user]) return res.json({ ok: false, err: '账号已存在' });
-  accounts[user] = { pass, role: 'player' };
-  saveAccounts();
-  res.json({ ok: true });
+/* ------------------------- 极简 WebSocket 服务端 ------------------------- */
+const rooms = new Map(); // code -> {code, pass, hostId, started, seats:[{kind,name,ai,id}], clients:Map(id->client)}
+let seq = 1;
+const clients = new Map(); // id -> {id, ws, room, seat, name}
+
+function frame(text) {
+  const payload = Buffer.from(text, 'utf8');
+  const len = payload.length;
+  let head;
+  if (len < 126) head = Buffer.from([0x81, len]);
+  else if (len < 65536) { head = Buffer.alloc(4); head[0] = 0x81; head[1] = 126; head.writeUInt16BE(len, 2); }
+  else { head = Buffer.alloc(10); head[0] = 0x81; head[1] = 127; head.writeBigUInt64BE(BigInt(len), 2); }
+  return Buffer.concat([head, payload]);
+}
+
+function send(c, obj) {
+  if (!c || !c.ws || c.ws.destroyed) return;
+  try { c.ws.write(frame(JSON.stringify(obj))); } catch (e) {}
+}
+
+function broadcastRoom(room, obj, exceptId) {
+  if (!room) return;
+  room.clients.forEach(c => { if (c.id !== exceptId) send(c, obj); });
+}
+
+function roomView(room) {
+  return {
+    t: 'lobby',
+    code: room.code,
+    started: !!room.started,
+    seats: room.seats.map((s, i) => ({ seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: room.seats[room.seats.length - 1] && s.id === room.hostId }))
+  };
+}
+
+server.on('upgrade', (req, socket) => {
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return; }
+  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+  socket.setNoDelay(true);
+
+  const c = { id: ++seq, ws: socket, room: null, seat: -1, name: '' };
+  clients.set(c.id, c);
+  let buf = Buffer.alloc(0);
+
+  socket.on('data', chunk => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const b0 = buf[0], b1 = buf[1];
+      const op = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let len = b1 & 0x7f, off = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+      const need = off + (masked ? 4 : 0) + len;
+      if (buf.length < need) return;
+      const mask = masked ? buf.slice(off, off + 4) : null;
+      const start = off + (masked ? 4 : 0);
+      const payload = Buffer.from(buf.slice(start, start + len));
+      if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+      buf = buf.slice(need);
+
+      if (op === 0x8) { try { socket.end(); } catch (e) {} return; }
+      if (op === 0x9) { // ping
+        try { socket.write(Buffer.from([0x8a, 0])); } catch (e) {}
+        continue;
+      }
+      if (op !== 0x1) continue;
+      let msg; try { msg = JSON.parse(payload.toString('utf8')); } catch (e) { continue; }
+      try { handle(c, msg); } catch (e) { send(c, { t: 'err', msg: String(e.message || e) }); }
+    }
+  });
+
+  socket.on('close', () => cleanup(c));
+  socket.on('error', () => cleanup(c));
+
+  send(c, { t: 'hello', id: c.id, port: PORT });
 });
 
-// 404
-app.use((req, res) => {
-  res.json({ ok: false, err: 'unknown api' });
-});
-
-const PORT = process.env.PORT || 8080;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`德州扑克房间服务器已启动\n  端口: ${PORT}`);
-  if (!process.env.PK_DATA_DIR) {
-    console.log('[kv] 未配置云端存储：账号只存在本机 data/accounts.json（云平台重启实例会清空）');
-  } else {
-    console.log(`[kv] 数据目录：${DATA_ROOT}`);
+function cleanup(c) {
+  clients.delete(c.id);
+  const room = c.room && rooms.get(c.room);
+  if (room) {
+    const seat = room.seats.findIndex(s => s.id === c.id);
+    if (seat >= 0) room.seats[seat] = { kind: 'empty' };
+    if (room.hostId === c.id) {
+      broadcastRoom(room, { t: 'closed', msg: '房主离开了房间' });
+      rooms.delete(room.code);
+    } else {
+      broadcastRoom(room, roomView(room));
+    }
   }
+  c.room = null;
+}
+
+function handle(c, m) {
+  const t = m.t;
+  if (t === 'ping') { send(c, { t: 'pong' }); return; }
+
+  if (t === 'create') {
+    const code = String(m.room || '').trim().toUpperCase();
+    const pass = String(m.pass || '');
+    if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
+    if (pass.length < 1) { send(c, { t: 'err', msg: '请设置房间密码' }); return; }
+    if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
+    const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
+    const room = { code, pass, hostId: c.id, started: false, seats: [], clients: new Map() };
+    for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
+    room.seats[0] = { kind: 'human', name: String(m.name || '房主').slice(0, 12), id: c.id };
+    rooms.set(code, room);
+    room.clients.set(c.id, c);
+    c.room = code; c.seat = 0; c.name = room.seats[0].name;
+    send(c, { t: 'created', code, seat: 0, host: true });
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+
+  if (t === 'join') {
+    const code = String(m.room || '').trim().toUpperCase();
+    const room = rooms.get(code);
+    if (!room) { send(c, { t: 'err', msg: '房间不存在，确认房主已经创建' }); return; }
+    if (room.pass !== String(m.pass || '')) { send(c, { t: 'err', msg: '密码不对' }); return; }
+    if (room.started) { send(c, { t: 'err', msg: '这局已经开始了' }); return; }
+    const seat = room.seats.findIndex(s => s.kind === 'empty');
+    if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了' }); return; }
+    room.seats[seat] = { kind: 'human', name: String(m.name || ('玩家' + (seat + 1))).slice(0, 12), id: c.id };
+    room.clients.set(c.id, c);
+    c.room = code; c.seat = seat; c.name = room.seats[seat].name;
+    send(c, { t: 'joined', code, seat, host: false });
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+
+  const room = c.room && rooms.get(c.room);
+  if (!room) { send(c, { t: 'err', msg: '先在房间里（创建或加入）' }); return; }
+  const isHost = room.hostId === c.id;
+
+  if (t === 'close') {                      // 房主关房
+    if (!isHost) return;
+    broadcastRoom(room, { t: 'closed', msg: '房主关闭了房间' });
+    rooms.delete(room.code);
+    room.started = false;
+    return;
+  }
+
+  if (t === 'lobby-req') { send(c, roomView(room)); return; }
+
+  if (t === 'seat') {           // 房主设置座位：{seat, kind:'ai'|'empty', ai:'tag'}
+    if (!isHost) return;
+    const i = Number(m.seat);
+    if (!(i > 0 && i < room.seats.length)) return;
+    if (room.seats[i] && room.seats[i].kind === 'human') return;
+    room.seats[i] = m.kind === 'ai' ? { kind: 'ai', name: String(m.name || '电脑').slice(0, 12), ai: String(m.ai || '') } : { kind: 'empty' };
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'resize') {         // 房主改人数
+    if (!isHost) return;
+    const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
+    const humans = room.seats.filter(s => s.kind === 'human');
+    const ais = room.seats.filter(s => s.kind === 'ai');
+    room.seats = [humans[0] || { kind: 'empty' }];
+    let hi = 1;
+    for (let i = 1; i < n; i++) {
+      if (hi < humans.length) room.seats.push(humans[hi++]);
+      else room.seats.push(ais[i - hi] && ais[i - hi].kind === 'ai' ? ais[i - hi] : { kind: 'empty' });
+    }
+    room.seats.forEach((s, i) => { if (s.kind === 'human' && s.id) { const cc = clients.get(s.id); if (cc) cc.seat = i; } });
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'start') {
+    if (!isHost) return;
+    room.started = true;
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'chat') {
+    broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat });
+    return;
+  }
+  if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
+    if (!isHost) return;
+    if (m.to !== undefined && m.to !== null) {
+      const target = [...room.clients.values()].find(x => x.seat === m.to);
+      if (target) send(target, m);
+    } else {
+      broadcastRoom(room, m, c.id);
+    }
+    return;
+  }
+  if (t === 'action') {         // 客户端行动：转给房主
+    const host = clients.get(room.hostId);
+    if (host) send(host, { t: 'action', seat: c.seat, action: m.action });
+    return;
+  }
+  if (t === 'leave') { cleanup(c); rooms.delete(room.code); }
+}
+
+(async () => {
+  await loadDb();
+  if (KV_ON) console.log('[kv] 持久化已开启（账号不会因实例重启丢失）');
+  else console.log('[kv] 未配置云端存储：账号只存在本机 data/accounts.json（云平台重启实例会清空）');
+})();
+
+server.listen(PORT, '0.0.0.0', () => {
+  const nets = require('os').networkInterfaces();
+  const ips = [];
+  Object.values(nets).forEach(list => (list || []).forEach(n => { if (n.family === 'IPv4' && !n.internal) ips.push(n.address); }));
+  console.log('德州扑克房间服务器已启动');
+  console.log('  端口: ' + PORT);
+  ips.forEach(ip => console.log('  同一 WiFi 访问: http://' + ip + ':' + PORT));
+  console.log('  本机访问: http://127.0.0.1:' + PORT);
 });
