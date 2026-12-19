@@ -55,6 +55,30 @@ function kvSave() {
   }, 400);
 }
 
+/* 账号资产：新号与老号统一给 50000 筹码；人气值靠收礼物增长 */
+const CHIP_START = 50000;
+const GIFTS = {
+  heart: { name: '小心心', icon: '❤️', cost: 200, pop: 10 },
+  rose: { name: '玫瑰', icon: '🌹', cost: 500, pop: 30 },
+  beer: { name: '啤酒', icon: '🍺', cost: 800, pop: 50 },
+  cake: { name: '蛋糕', icon: '🎂', cost: 1200, pop: 80 },
+  car: { name: '跑车', icon: '🏎️', cost: 5000, pop: 400 },
+  crown: { name: '皇冠', icon: '👑', cost: 10000, pop: 1000 },
+  rocket: { name: '火箭', icon: '🚀', cost: 20000, pop: 2500 }
+};
+/* 榜单奖励：每日 23:55 结算（人气日榜 / 段位周榜 / 筹码总榜） */
+const REWARD_RULES = [
+  { from: 1, to: 3, chips: 100000, label: '第 1–3 名 10 万筹码' },
+  { from: 4, to: 30, chips: 15000, label: '第 4–30 名 1.5 万筹码' },
+  { from: 31, to: 50, chips: 10000, label: '第 31–50 名 1 万筹码' }
+];
+function rewardOf(rank) {
+  const r = REWARD_RULES.find(x => rank >= x.from && rank <= x.to);
+  return r ? r.chips : 0;
+}
+/* 段位周继承（参考英雄联盟软重置：掉约一个大段） */
+const TIER_INHERIT = { '王者': 2400, '宗师': 2000, '大师': 2000, '钻石': 1700, '白金': 1400, '黄金': 1100, '白银': 800, '青铜': 600, '黑铁': 0 };
+
 /* LoL 风格段位：积分越高段位越高 */
 const TIERS = [
   { name: '王者', min: 3300, color: '#f0c674' },
@@ -78,6 +102,12 @@ function normUser(u) {
   u.lossSum = u.lossSum || 0;
   u.wonHands = u.wonHands || 0;
   u.points = typeof u.points === 'number' ? u.points : 1000;
+  u.chips = typeof u.chips === 'number' ? u.chips : CHIP_START;
+  u.table = typeof u.table === 'number' ? u.table : 0;   // 已经带到牌桌上的筹码（离桌/刷新时自动退回）
+  u.pop = u.pop || 0;              // 累计人气
+  u.popDay = u.popDay || '';       // 人气日榜归属日
+  u.popToday = u.popToday || 0;    // 今日人气
+  u.notes = u.notes || [];         // 系统通知（榜单奖励等）
   return u;
 }
 function publicUser(k, u) {
@@ -87,9 +117,83 @@ function publicUser(k, u) {
     user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
     lossSum: u.lossSum, avgLoss: u.decisions ? Math.round(u.lossSum / u.decisions * 10) / 10 : 0,
-    points: u.points, tier: tier.name, color: tier.color, online: false
+    points: u.points, tier: tier.name, color: tier.color, online: false,
+    chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0
   };
 }
+
+/* ---------------- 时间（统一按 UTC+8 判断日/周） ---------------- */
+const TZ8 = 8 * 3600 * 1000;
+function dayKeyOf(ts) {
+  const d = new Date(ts + TZ8);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function hkParts(ts) {
+  const d = new Date(ts + TZ8);
+  return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), dow: d.getUTCDay() };
+}
+function weekKeyOf(ts) {
+  const p = hkParts(ts);
+  const t = new Date(Date.UTC(p.y, p.m - 1, p.d));
+  const day = (t.getUTCDay() + 6) % 7;               // 周一=0
+  t.setUTCDate(t.getUTCDate() - day);
+  return t.getUTCFullYear() + '-W' + String(t.getUTCMonth() + 1).padStart(2, '0') + String(t.getUTCDate()).padStart(2, '0');
+}
+function pushNote(u, text) {
+  u.notes = u.notes || [];
+  u.notes.push({ ts: Date.now(), text: String(text).slice(0, 200) });
+  while (u.notes.length > 20) u.notes.shift();
+}
+/* 按某个指标排名并发筹码奖励 */
+function settleBoard(kind, title, list) {
+  list = list.filter(x => x && x.value > 0).sort((a, b) => b.value - a.value).slice(0, 50);
+  let paid = 0, top = [];
+  list.forEach((row, i) => {
+    const rank = i + 1, reward = rewardOf(rank);
+    const u = db.users[row.k]; if (!u) return;
+    if (reward > 0) { u.chips = (u.chips || 0) + reward; paid += reward; }
+    if (rank <= 3) top.push(`${rank}.${u.nick || row.k}${reward ? ' +' + Math.round(reward / 10000) + '万' : ''}`);
+    pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 筹码` : `${title} 第 ${rank} 名`);
+  });
+  console.log('[榜] ' + title + ' 结算 ' + list.length + ' 人，发出筹码 ' + paid + (top.length ? '（' + top.join(' / ') + '）' : ''));
+  return list.length;
+}
+/* 每日 23:55 结算三榜；00:01 清空人气日榜；周一 00:01 段位继承 */
+function settleTick() {
+  const now = Date.now();
+  const day = dayKeyOf(now), week = weekKeyOf(now), p = hkParts(now);
+  db.settle = db.settle || {};
+  // 23:55 之后结算（同一天只结算一次）
+  if ((p.h > 23 || (p.h === 23 && p.mi >= 55)) && db.settle.day !== day) {
+    db.settle.day = day;
+    const keys = Object.keys(db.users);
+    settleBoard('pop', '人气日榜', keys.map(k => ({ k, value: db.users[k].popToday || 0 })));
+    settleBoard('tier', '段位周榜', keys.map(k => ({ k, value: db.users[k].points || 0 })));
+    settleBoard('chips', '筹码总榜', keys.map(k => ({ k, value: db.users[k].chips || 0 })));
+    saveDb();
+  }
+  // 00:01 人气日榜清零
+  if ((p.h === 0 && p.mi >= 1) && db.settle.popReset !== day) {
+    db.settle.popReset = day;
+    Object.keys(db.users).forEach(k => { db.users[k].popToday = 0; db.users[k].popDay = day; });
+    saveDb();
+  }
+  // 周一 00:01 段位继承
+  if (p.dow === 1 && p.h === 0 && p.mi >= 1 && db.settle.week !== week) {
+    db.settle.week = week;
+    Object.keys(db.users).forEach(k => {
+      const u = db.users[k];
+      const t = tierOf(u.points || 0).name;
+      const to = TIER_INHERIT[t];
+      if (typeof to === 'number' && to !== u.points) {
+        pushNote(u, `新赛季段位继承：${t} → ${tierOf(to).name}（${u.points} → ${to} 分）`);
+        u.points = to;
+      }
+    });
+    saveDb();
+  }
+}
+const GIFT_LIST = Object.keys(GIFTS).map(id => ({ id, ...GIFTS[id] }));
 
 function sha(str) { return crypto.createHash('sha256').update(String(str)).digest('hex'); }
 function pwHash(pw, salt) { return sha(salt + ':' + pw); }
@@ -222,7 +326,8 @@ function handleApi(req, res, url, query) {
       const u = normUser(db.users[s.user]);
       if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); }
       s.hb = now;
-      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region });
+      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region,
+        points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
     }
 
     if (url === '/api/logout') {
@@ -277,6 +382,9 @@ function handleApi(req, res, url, query) {
       const u = publicUser(s.user, db.users[s.user]);
       const live = sessionsOf(s.user).filter(x => sessOnline(x));
       u.online = live.length > 0;
+      const nu = normUser(db.users[s.user]);
+      u.notices = (nu.notes || []).slice(-8);
+      u.table = nu.table || 0;
       return json(res, 200, { ok: true, me: u });
     }
     if (url === '/api/handResult') {
@@ -298,8 +406,73 @@ function handleApi(req, res, url, query) {
       const rows = Object.keys(db.users).map(k => publicUser(k, db.users[k]));
       const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
       rows.forEach(r => { r.online = liveSet.has(r.user); });
-      rows.sort((a, b2) => b2.points - a.points);
-      return json(res, 200, { ok: true, list: rows.slice(0, 50) });
+      const type = String(b.type || 'tier');
+      const val = r => type === 'pop' ? (r.popToday || 0) : type === 'chips' ? (r.chips || 0) : (r.points || 0);
+      rows.sort((a, b2) => val(b2) - val(a));
+      const list = rows.filter(r => val(r) > 0).slice(0, 50);
+      return json(res, 200, {
+        ok: true, type, list,
+        rules: REWARD_RULES, gifts: GIFT_LIST,
+        settleAt: '每日 23:55 结算奖励', popReset: '人气日榜 每日 00:01 清零',
+        weekInherit: '段位周榜 每周一 00:01 按上赛季段位继承（掉约一大段）',
+        tierInherit: TIER_INHERIT
+      });
+    }
+    if (url === '/api/gift') {                 // 送礼：扣自己的筹码，给收礼人加人气
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const g = GIFTS[String(b.gift || '')];
+      if (!g) return json(res, 200, { ok: false, err: '没有这个礼物' });
+      const to = String(b.to || '').trim();
+      const target = db.users[to];
+      if (!target) return json(res, 200, { ok: false, err: '收礼玩家不存在（礼物只能送给登录玩家）' });
+      if (to.toLowerCase() === s.user.toLowerCase()) return json(res, 200, { ok: false, err: '不能送给自己' });
+      const me = normUser(db.users[s.user]);
+      if ((me.chips || 0) < g.cost) return json(res, 200, { ok: false, err: '筹码不足' });
+      me.chips -= g.cost;
+      const tu = normUser(target);
+      const day = dayKeyOf(Date.now());
+      if (tu.popDay !== day) { tu.popDay = day; tu.popToday = 0; }
+      tu.pop = (tu.pop || 0) + g.pop;
+      tu.popToday = (tu.popToday || 0) + g.pop;
+      pushNote(tu, `${me.nick || s.user} 送了你 ${g.icon}${g.name}，人气 +${g.pop}`);
+      saveDb();
+      return json(res, 200, { ok: true, chips: me.chips, to: to, pop: tu.pop, popToday: tu.popToday });
+    }
+    if (url === '/api/buyin') {                 // 带入牌桌：账户筹码 → 桌上筹码
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const amount = Math.max(0, Math.min(100000000, Math.round(Number(b.amount) || 0)));
+      if (amount <= 0) return json(res, 200, { ok: false, err: '带入筹码必须大于 0' });
+      if ((u.chips || 0) < amount) return json(res, 200, { ok: false, err: `账户筹码不足（剩 ${u.chips}）` });
+      u.chips -= amount;
+      u.table = (u.table || 0) + amount;
+      saveDb();
+      return json(res, 200, { ok: true, chips: u.chips, table: u.table });
+    }
+    if (url === '/api/cashout') {               // 离桌结算：桌上筹码 → 账户筹码
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const amount = Math.max(0, Math.min(100000000, Math.round(Number(b.amount) || 0)));
+      u.table = Math.max(0, (u.table || 0) - amount);
+      u.chips = (u.chips || 0) + amount;
+      saveDb();
+      return json(res, 200, { ok: true, chips: u.chips, table: u.table });
+    }
+    if (url === '/api/reclaim') {               // 刷新/掉线后把留在桌上的筹码退回账户
+      const s = sessions.get(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const back = u.table || 0;
+      if (back > 0) { u.chips = (u.chips || 0) + back; u.table = 0; saveDb(); }
+      return json(res, 200, { ok: true, chips: u.chips, table: 0, back });
+    }
+    if (url === '/api/noticeRead') {
+      const s = sessions.get(t);
+      if (s && db.users[s.user]) { normUser(db.users[s.user]).notes = []; saveDb(); }
+      return json(res, 200, { ok: true });
     }
     if (url === '/api/rooms') {
       const list = [];
@@ -368,6 +541,14 @@ function broadcastRoom(room, obj, exceptId) {
   room.clients.forEach(c => { if (c.id !== exceptId) send(c, obj); });
 }
 
+function userByNick(name) {
+  if (!name) return null;
+  const k = String(name).trim();
+  if (db.users[k]) return normUser(db.users[k]);
+  const hit = Object.keys(db.users).find(x => (db.users[x].nick || x) === k);
+  return hit ? normUser(db.users[hit]) : null;
+}
+
 function roomView(room) {
   return {
     t: 'lobby',
@@ -376,7 +557,12 @@ function roomView(room) {
     public: !(room.pass && room.pass.length),
     owner: room.seats[0] ? room.seats[0].name : '房主',
     passSet: !!(room.pass && room.pass.length),
-    seats: room.seats.map((s, i) => ({ seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId }))
+    startStack: room.startStack || 3000,
+    seats: room.seats.map((s, i) => {
+      const u = (s.kind === 'human' && s.name) ? userByNick(s.name) : null;
+      return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId,
+        chips: u ? (u.chips || 0) : null };
+    })
   };
 }
 
@@ -451,7 +637,7 @@ function handle(c, m) {
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
-    const room = { code, pass, hostId: c.id, started: false, seats: [], clients: new Map() };
+    const room = { code, pass, hostId: c.id, started: false, startStack: 3000, seats: [], clients: new Map() };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     room.seats[0] = { kind: 'human', name: String(m.name || '房主').slice(0, 12), id: c.id };
     rooms.set(code, room);
@@ -485,6 +671,14 @@ function handle(c, m) {
   if (t === 'setPass') {
     if (!isHost) return;
     room.pass = String(m.pass || '').slice(0, 20);
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+
+  if (t === 'setStack') {                   // 房主设置起始筹码（带入额）
+    if (!isHost) return;
+    const n = Math.max(100, Math.min(1000000, Math.round(Number(m.stack) || 0) || 3000));
+    room.startStack = n;
     broadcastRoom(room, roomView(room));
     return;
   }
@@ -525,6 +719,15 @@ function handle(c, m) {
   }
   if (t === 'start') {
     if (!isHost) return;
+    const need = room.startStack || 3000;
+    const poor = room.seats.filter(x => x.kind === 'human').map(x => {
+      const u = x.name ? userByNick(x.name) : null;
+      return { name: x.name, chips: u ? (u.chips || 0) : null };
+    }).filter(x => x.chips !== null && x.chips < need);
+    if (poor.length) {
+      send(c, { t: 'err', msg: `${poor.map(x => x.name).join('、')} 筹码不足（需 ${need}），无法开始游戏` });
+      return;
+    }
     room.started = true;
     broadcastRoom(room, roomView(room));
     return;
@@ -556,6 +759,9 @@ function handle(c, m) {
   if (KV_ON) console.log('[kv] 持久化已开启（账号不会因实例重启丢失）');
   else console.log('[kv] 未配置云端存储：账号只存在本机 data/accounts.json（云平台重启实例会清空）');
 })();
+
+setInterval(() => { try { settleTick(); } catch (e) { console.log('[榜] 结算失败', e.message); } }, 30 * 1000);
+setTimeout(() => { try { settleTick(); } catch (e) {} }, 3000);
 
 server.listen(PORT, '0.0.0.0', () => {
   const nets = require('os').networkInterfaces();
