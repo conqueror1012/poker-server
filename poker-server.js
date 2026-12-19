@@ -548,6 +548,11 @@ function userByNick(name) {
   const hit = Object.keys(db.users).find(x => (db.users[x].nick || x) === k);
   return hit ? normUser(db.users[hit]) : null;
 }
+function userBySeat(s) {
+  if (!s) return null;
+  if (s.uid && db.users[s.uid]) return normUser(db.users[s.uid]);
+  return userByNick(s.name);
+}
 
 function roomView(room) {
   return {
@@ -558,8 +563,9 @@ function roomView(room) {
     owner: room.seats[0] ? room.seats[0].name : '房主',
     passSet: !!(room.pass && room.pass.length),
     startStack: room.startStack || 3000,
+    cfg: room.cfg,
     seats: room.seats.map((s, i) => {
-      const u = (s.kind === 'human' && s.name) ? userByNick(s.name) : null;
+      const u = s.kind === 'human' ? userBySeat(s) : null;
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId,
         chips: u ? (u.chips || 0) : null };
     })
@@ -637,12 +643,15 @@ function handle(c, m) {
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
-    const room = { code, pass, hostId: c.id, started: false, startStack: 3000, seats: [], clients: new Map() };
+    const room = { code, pass, hostId: c.id, started: false, startStack: 3000, seats: [], clients: new Map(),
+      cfg: { mode: 'cash', sb: 5, bb: 10, ante: 0, maxRebuys: 3, rebuyAmount: 1000, rebuyBelow: 300 } };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
-    room.seats[0] = { kind: 'human', name: String(m.name || '房主').slice(0, 12), id: c.id };
+    const su = m.token ? sessions.get(m.token) : null;
+    const uid = su ? su.user : null;
+    room.seats[0] = { kind: 'human', name: String(m.name || '房主').slice(0, 12), id: c.id, uid };
     rooms.set(code, room);
     room.clients.set(c.id, c);
-    c.room = code; c.seat = 0; c.name = room.seats[0].name;
+    c.room = code; c.seat = 0; c.name = room.seats[0].name; c.uid = uid;
     send(c, { t: 'created', code, seat: 0, host: true });
     broadcastRoom(room, roomView(room));
     return;
@@ -656,9 +665,11 @@ function handle(c, m) {
     if (room.started) { send(c, { t: 'err', msg: '这局已经开始了' }); return; }
     const seat = room.seats.findIndex(s => s.kind === 'empty');
     if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了' }); return; }
-    room.seats[seat] = { kind: 'human', name: String(m.name || ('玩家' + (seat + 1))).slice(0, 12), id: c.id };
+    const su = m.token ? sessions.get(m.token) : null;
+    const uid = su ? su.user : null;
+    room.seats[seat] = { kind: 'human', name: String(m.name || ('玩家' + (seat + 1))).slice(0, 12), id: c.id, uid };
     room.clients.set(c.id, c);
-    c.room = code; c.seat = seat; c.name = room.seats[seat].name;
+    c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid;
     send(c, { t: 'joined', code, seat, host: false });
     broadcastRoom(room, roomView(room));
     return;
@@ -679,6 +690,22 @@ function handle(c, m) {
     if (!isHost) return;
     const n = Math.max(100, Math.min(1000000, Math.round(Number(m.stack) || 0) || 3000));
     room.startStack = n;
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'setCfg') {                     // 房主设置牌桌类型 / 补后手
+    if (!isHost) return;
+    const c = m.cfg || {};
+    const modes = ['cash', 'sng', 'mtt'];
+    room.cfg = {
+      mode: modes.includes(c.mode) ? c.mode : 'cash',
+      sb: Math.max(1, Math.round(Number(c.sb) || 5)),
+      bb: Math.max(1, Math.round(Number(c.bb) || 10)),
+      ante: Math.max(0, Math.round(Number(c.ante) || 0)),
+      maxRebuys: Math.max(0, Math.min(20, Math.round(Number(c.maxRebuys) || 0))),
+      rebuyAmount: Math.max(0, Math.round(Number(c.rebuyAmount) || 0)),
+      rebuyBelow: Math.max(0, Math.round(Number(c.rebuyBelow) || 0))
+    };
     broadcastRoom(room, roomView(room));
     return;
   }
@@ -721,7 +748,7 @@ function handle(c, m) {
     if (!isHost) return;
     const need = room.startStack || 3000;
     const poor = room.seats.filter(x => x.kind === 'human').map(x => {
-      const u = x.name ? userByNick(x.name) : null;
+      const u = userBySeat(x);
       return { name: x.name, chips: u ? (u.chips || 0) : null };
     }).filter(x => x.chips !== null && x.chips < need);
     if (poor.length) {
