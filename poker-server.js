@@ -566,8 +566,11 @@ function roomView(room) {
     cfg: room.cfg,
     seats: room.seats.map((s, i) => {
       const u = s.kind === 'human' ? userBySeat(s) : null;
+      const t = u ? tierOf(u.points || 0) : null;
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId,
-        chips: u ? (u.chips || 0) : null };
+        chips: u ? (u.chips || 0) : null,
+        points: u ? (u.points || 0) : null,
+        tier: t ? t.name : null, color: t ? t.color : null };
     })
   };
 }
