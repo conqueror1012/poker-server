@@ -1,0 +1,13 @@
+{
+  "name": "poker-account-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "德州扑克：账号 / 邀请码 / 局域网房间 服务器（零依赖）",
+  "main": "poker-server.js",
+  "scripts": {
+    "start": "node poker-server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
