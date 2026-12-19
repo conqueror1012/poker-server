@@ -136,10 +136,13 @@ function handleApi(req, res, url, query) {
       const pass = String(b.pass || '');
       const nick = String(b.nick || user).trim().slice(0, 12);
       const code = String(b.code || '').trim().toUpperCase();
-      if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '账号需要 2–12 个字符' });
-      if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '账号只能用中英文、数字、下划线' });
-      if (pass.length < 4) return json(res, 200, { ok: false, err: '密码至少 4 位' });
-      if (db.users[user]) return json(res, 200, { ok: false, err: '这个账号已经被注册' });
+      if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '昵称要 2–12 个字符' });
+      if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '昵称只能用中文、字母、数字、下划线' });
+      if (pass.length < 8 || pass.length > 20) return json(res, 200, { ok: false, err: '密码要 8–20 位' });
+      if (!/[A-Za-z]/.test(pass) || !/[0-9]/.test(pass)) return json(res, 200, { ok: false, err: '密码必须同时包含字母和数字' });
+      // 昵称唯一（不区分大小写）；账号 key 沿用昵称
+      const dup = Object.keys(db.users).some(k => k.toLowerCase() === user.toLowerCase());
+      if (dup) return json(res, 200, { ok: false, err: '昵称重复，请重新注册' });
       const st = inviteState(code);
       if (st === 'none') return json(res, 200, { ok: false, err: '邀请码不存在，请向管理员索取' });
       if (st === 'used') return json(res, 200, { ok: false, err: '邀请码已被使用过，只能用一次' });
