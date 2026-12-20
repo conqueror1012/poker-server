@@ -57,6 +57,10 @@ function kvSave() {
 
 /* 账号资产：新号与老号统一给 50000 积分；人气值靠收礼物增长 */
 const CHIP_START = 50000;
+/* 看广告领积分：每次看完发放的积分、每日上限、两次奖励间隔（视频时长） */
+const AD_REWARD = 500;
+const AD_DAILY_LIMIT = 3;
+const AD_COOLDOWN_MS = 20 * 1000;
 const GIFTS = {
   heart: { name: '小心心', icon: '❤️', cost: 200, pop: 10 },
   rose: { name: '玫瑰', icon: '🌹', cost: 500, pop: 30 },
@@ -190,9 +194,20 @@ function normUser(u) {
   u.anonymous = !!u.anonymous;     // true = 匿名：榜单显示匿名人，仍参与排行、仍拿奖励
   return u;
 }
+/* 广告奖励：按天重置计数，保留最近领取记录用于对账 */
+function clientIp(req) {
+  const xf = req.headers['x-forwarded-for'];
+  if (xf) return String(xf).split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || '';
+}
+function adState(u) {
+  u.ad = u.ad || { day: dayKeyOf(Date.now()), count: 0, lastAt: 0, claims: [] };
+  if (u.ad.day !== dayKeyOf(Date.now())) { u.ad.day = dayKeyOf(Date.now()); u.ad.count = 0; u.ad.lastAt = 0; }
+  u.ad.claims = u.ad.claims || [];
+  return u.ad;
+}
 /* 匿名展示名：匿名人 + 由账号派生的短编号，避免重名分不清；同一个人编号稳定 */
-function anonNick(k) {
-  let h = 7;
+function anonNick(k) {  let h = 7;
   for (let i = 0; i < k.length; i++) h = ((h * 31 + k.charCodeAt(i)) | 0);
   return '匿名人 #' + Math.abs(h).toString(36).slice(0, 4).toUpperCase();
 }
@@ -447,6 +462,21 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true });
     }
 
+    if (url === '/api/changePass') {
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = db.users[s.user];
+      if (!u) return json(res, 200, { ok: false, err: '账号不存在' });
+      const oldPass = String(b.oldPass || '');
+      const newPass = String(b.newPass || '');
+      if (u.pw !== pwHash(oldPass, u.salt)) return json(res, 200, { ok: false, err: '当前密码不正确' });
+      if (newPass.length < 8 || newPass.length > 20) return json(res, 200, { ok: false, err: '新密码要 8–20 位' });
+      if (!/[A-Za-z]/.test(newPass) || !/[0-9]/.test(newPass)) return json(res, 200, { ok: false, err: '新密码必须同时包含字母和数字' });
+      u.salt = newSalt(); u.pw = pwHash(newPass, u.salt);
+      saveDb();
+      return json(res, 200, { ok: true });
+    }
+
     if (url === '/api/admin/players') {
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
       const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
@@ -545,6 +575,47 @@ function handleApi(req, res, url, query) {
       saveDb();
       return json(res, 200, { ok: true, amount, chips: u.chips, code });
     }
+
+    if (url === '/api/adStatus') {              // 拉取广告奖励剩余次数 / 冷却
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const ad = adState(u);
+      const coolLeft = Math.max(0, AD_COOLDOWN_MS - (Date.now() - ad.lastAt));
+      return json(res, 200, { ok: true, reward: AD_REWARD, dailyLimit: AD_DAILY_LIMIT,
+        count: ad.count, remaining: Math.max(0, AD_DAILY_LIMIT - ad.count),
+        cooldownMs: AD_COOLDOWN_MS, coolLeft });
+    }
+
+    if (url === '/api/grantAdReward') {          // 看完广告后发奖（服务端校验限次/冷却）
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const ad = adState(u);
+      const now = Date.now();
+      if (ad.count >= AD_DAILY_LIMIT) return json(res, 200, { ok: false, err: '今日广告奖励已领完，明天再来' });
+      const coolLeft = AD_COOLDOWN_MS - (now - ad.lastAt);
+      if (coolLeft > 0) return json(res, 200, { ok: false, err: '观看时长不足，请看完视频再领取', coolLeft });
+      const tx = String(b.tx || '').slice(0, 64);
+      u.chips = (u.chips || 0) + AD_REWARD;
+      ad.count += 1; ad.lastAt = now;
+      ad.claims.push({ at: now, amount: AD_REWARD, tx, ip: clientIp(req) });
+      if (ad.claims.length > 200) ad.claims = ad.claims.slice(-200);
+      saveDb();
+      return json(res, 200, { ok: true, amount: AD_REWARD, chips: u.chips, remaining: Math.max(0, AD_DAILY_LIMIT - ad.count) });
+    }
+
+    if (url === '/api/admin/adLogs') {           // 管理员查看广告奖励发放记录
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const rows = [];
+      Object.keys(db.users).forEach(k => {
+        const u = db.users[k]; const ad = u && u.ad;
+        if (!ad || !ad.claims) return;
+        ad.claims.forEach(c => rows.push({ user: k, nick: u.nick || k, at: c.at, amount: c.amount, tx: c.tx || '', ip: c.ip || '' }));
+      });
+      rows.sort((a, b2) => b2.at - a.at);
+      return json(res, 200, { ok: true, list: rows.slice(0, 300), totalClaims: rows.length, totalChips: rows.reduce((a, r) => a + r.amount, 0) });
+    }
     if (url === '/api/admin/gift') {            // 管理员生成福利码
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
       const code = String(b.code || '').trim().toUpperCase();
@@ -583,6 +654,16 @@ function handleApi(req, res, url, query) {
       u.table = nu.table || 0;
       return json(res, 200, { ok: true, me: u });
     }
+    if (url === '/api/updateProfile') {
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      if (b.avatar != null) u.avatar = String(b.avatar || '🦊').slice(0, 8);
+      if (b.region != null) u.region = String(b.region || '其他').slice(0, 16);
+      saveDb();
+      return json(res, 200, { ok: true, avatar: u.avatar, region: u.region });
+    }
+
     if (url === '/api/privacy') {               // 榜单参与 / 匿名 开关
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
@@ -975,6 +1056,11 @@ function handle(c, m) {
     const n = Math.max(100, Math.min(1000000, Math.round(Number(m.stack) || 0) || 3000));
     room.startStack = n;
     broadcastRoom(room, roomView(room));
+    return;
+  }
+
+  if (t === 'voice') {                      // 麦克风语音：房间内广播给其他人（不持久化）
+    broadcastRoom(room, { t: 'voice', name: c.name, pcm: String(m.pcm || '').slice(0, 200000), rate: Number(m.rate) || 16000 }, c.id);
     return;
   }
   if (t === 'setCfg') {                     // 房主设置牌桌类型 / 补后手
