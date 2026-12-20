@@ -186,7 +186,15 @@ function normUser(u) {
   u.popDay = u.popDay || '';       // 人气日榜归属日
   u.popToday = u.popToday || 0;    // 今日人气
   u.notes = u.notes || [];         // 系统通知（榜单奖励等）
+  u.optOut = !!u.optOut;           // true = 不参与排行：不上榜、不拿榜单奖励
+  u.anonymous = !!u.anonymous;     // true = 匿名：榜单显示匿名人，仍参与排行、仍拿奖励
   return u;
+}
+/* 匿名展示名：匿名人 + 由账号派生的短编号，避免重名分不清；同一个人编号稳定 */
+function anonNick(k) {
+  let h = 7;
+  for (let i = 0; i < k.length; i++) h = ((h * 31 + k.charCodeAt(i)) | 0);
+  return '匿名人 #' + Math.abs(h).toString(36).slice(0, 4).toUpperCase();
 }
 function publicUser(k, u) {
   normUser(u);
@@ -199,7 +207,8 @@ function publicUser(k, u) {
     points: u.points, tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, div: ti.div, divLabel: ti.divLabel,
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
     boost: u.boost || 0,
-    chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0
+    chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0,
+    optOut: u.optOut, anonymous: u.anonymous
   };
 }
 
@@ -227,13 +236,15 @@ function pushNote(u, text) {
 }
 /* 按某个指标排名并发筹码奖励（同一人同一天某个榜只发一次） */
 function settleBoard(kind, title, list) {
-  list = list.filter(x => x && x.value > 0).sort((a, b) => b.value - a.value).slice(0, 50);
+  list = list.filter(x => x && x.value > 0 && !db.users[x.k]?.optOut).sort((a, b) => b.value - a.value).slice(0, 50);
   let paid = 0, top = [], paidCount = 0;
   list.forEach((row, i) => {
     const rank = i + 1, reward = rewardOf(rank, kind);
     const u = db.users[row.k]; if (!u) return;
-    if (reward > 0) { normUser(u); u.chips = (u.chips || 0) + reward; paid += reward; paidCount++; }
-    if (rank <= 3) top.push(`${rank}.${u.nick || row.k}${reward ? ' +' + reward.toLocaleString() : ''}`);
+    normUser(u);
+    const display = u.anonymous ? anonNick(row.k) : (u.nick || row.k);
+    if (reward > 0) { u.chips = (u.chips || 0) + reward; paid += reward; paidCount++; }
+    if (rank <= 3) top.push(`${rank}.${display}${reward ? ' +' + reward.toLocaleString() : ''}`);
     pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 筹码` : `${title} 第 ${rank} 名（第 ${rank} 名无奖励）`);
   });
   console.log('[榜] ' + title + ' 结算 ' + list.length + ' 人，' + paidCount + ' 人获奖，发出筹码 ' + paid + (top.length ? '（' + top.join(' / ') + '）' : ''));
@@ -313,6 +324,14 @@ async function loadDb() {
 const sessions = new Map();   // token -> {user, at, hb}
 function sessOnline(s) { return s && (Date.now() - s.hb) < ONLINE_TTL; }
 function sessionsOf(user) { const out = []; sessions.forEach(s => { if (s.user === user) out.push(s); }); return out; }
+// 取有效会话：过期的顺手清掉，返回 null（前端据此要求重新登录）
+function validSession(t) {
+  if (!t) return null;
+  const s = sessions.get(t);
+  if (!s) return null;
+  if (!sessOnline(s)) { sessions.delete(t); return null; }
+  return s;
+}
 
 const CODE_ALPHABET = 'ACDEFGHJKLMNPQRSTUVWXY23456789';
 function genCode() {
@@ -347,7 +366,7 @@ function readBody(req, cb) {
   req.on('end', () => { try { cb(JSON.parse(buf || '{}')); } catch (e) { cb({}); } });
 }
 function adminByToken(t) {
-  const s = t && sessions.get(t);
+  const s = validSession(t);
   if (!s) return null;
   const u = db.users[s.user];
   if (!u || u.role !== 'admin') return null;
@@ -399,20 +418,21 @@ function handleApi(req, res, url, query) {
       const u = db.users[user];
       if (!u) return json(res, 200, { ok: false, err: '没有这个账号，先注册（需要邀请码）' });
       if (u.pw !== pwHash(pass, u.salt)) return json(res, 200, { ok: false, err: '密码不对' });
-      // 已登录且没登出 → 拒绝重复登录
+      // 已登录且没登出 → 普通账号拒绝重复登录；管理员允许直接重新登录（顶替旧会话）
       const live = sessionsOf(user).filter(s => sessOnline(s));
-      if (live.length) {
+      if (live.length && u.role !== 'admin') {
         return json(res, 200, { ok: false, code: 'DUP', err: '该账号已在别处登录且未登出，请先在那边退出，或 3 分钟后再试' });
       }
+      live.forEach(s => sessions.delete(s.token));
       const token = crypto.randomBytes(16).toString('hex');
-      sessions.set(token, { user, at: now, hb: now });
+      sessions.set(token, { user, at: now, hb: now, token });
       u.lastLogin = now;
       saveDb();
       return json(res, 200, { ok: true, token, user, nick: u.nick || user, role: u.role || 'player' });
     }
 
     if (url === '/api/heartbeat') {
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
       if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); }
@@ -433,6 +453,7 @@ function handleApi(req, res, url, query) {
         const u = db.users[k];
         const pub = publicUser(k, u);
         pub.role = u.role || 'player';
+        pub.table = u.table || 0;
         pub.online = liveSet.has(k);
         pub.created = u.created || 0;
         pub.lastLogin = u.lastLogin || 0;
@@ -443,6 +464,20 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, list, online: list.filter(x => x.online).length });
     }
 
+    if (url === '/api/admin/chips') {            // 管理员给指定玩家增减筹码，实时写入账户
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const target = String(b.user || '').trim();
+      const u = db.users[target];
+      if (!u) return json(res, 200, { ok: false, err: '找不到该玩家' });
+      let amount = Math.round(Number(b.amount) || 0);
+      if (!amount) return json(res, 200, { ok: false, err: '金额不能为 0' });
+      amount = Math.max(-100000000, Math.min(100000000, amount));
+      normUser(u);
+      u.chips = Math.max(0, (u.chips || 0) + amount);
+      saveDb();
+      return json(res, 200, { ok: true, user: target, nick: u.nick || target, amount, chips: u.chips, table: u.table || 0 });
+    }
+
     if (url === '/api/admin/invite') {
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
       const n = Math.max(1, Math.min(20, Number(b.count) || 1));
@@ -450,7 +485,7 @@ function handleApi(req, res, url, query) {
       for (let i = 0; i < n; i++) {
         let c = genCode();
         while (db.invites[c]) c = genCode();
-        db.invites[c] = { created: now, exp: now + INVITE_TTL, used: false, by: sessions.get(t).user };
+        db.invites[c] = { created: now, exp: now + INVITE_TTL, used: false, by: (adminByToken(t) || {}).nick || '' };
         made.push(c);
       }
       saveDb();
@@ -468,7 +503,7 @@ function handleApi(req, res, url, query) {
     }
 
     if (url === '/api/me') {
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = publicUser(s.user, db.users[s.user]);
       const live = sessionsOf(s.user).filter(x => sessOnline(x));
@@ -478,8 +513,17 @@ function handleApi(req, res, url, query) {
       u.table = nu.table || 0;
       return json(res, 200, { ok: true, me: u });
     }
+    if (url === '/api/privacy') {               // 榜单参与 / 匿名 开关
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      if (b.optOut !== undefined) u.optOut = !!b.optOut;
+      if (b.anonymous !== undefined) u.anonymous = !!b.anonymous;
+      saveDb();
+      return json(res, 200, { ok: true, optOut: u.optOut, anonymous: u.anonymous });
+    }
     if (url === '/api/handResult') {
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
       const hands = Math.max(0, Math.min(200, Number(b.hands) || 0));
@@ -511,7 +555,12 @@ function handleApi(req, res, url, query) {
       });
     }
     if (url === '/api/leaderboard') {
-      const rows = Object.keys(db.users).map(k => publicUser(k, db.users[k]));
+      const meS = validSession(t);
+      const meU = meS ? db.users[meS.user] : null;
+      // 不参与排行的用户不上榜；匿名用户展示名换成匿名人（仍参与排行、仍拿奖励）
+      const rows = Object.keys(db.users).map(k => publicUser(k, db.users[k]))
+        .filter(r => !r.optOut)
+        .map(r => { if (r.anonymous) { r.nick = anonNick(r.user); } return r; });
       const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
       rows.forEach(r => { r.online = liveSet.has(r.user); });
       const type = String(b.type || 'tier');
@@ -520,6 +569,7 @@ function handleApi(req, res, url, query) {
       const list = rows.filter(r => val(r) > 0).slice(0, 50);
       return json(res, 200, {
         ok: true, type, list,
+        mePref: meU ? { optOut: !!meU.optOut, anonymous: !!meU.anonymous } : null,
         rules: rewardTable(type), bands: { tier: rewardTable('tier'), pop: rewardTable('pop'), chips: rewardTable('chips') },
         gifts: GIFT_LIST,
         settleAt: '每天 23:59 结算三个榜（段位榜 / 人气日榜 / 筹码总榜），奖励直接进账户筹码',
@@ -545,7 +595,7 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, day: last && last.day, at: last && last.at, boards: (last && last.stat) || {}, last });
     }
     if (url === '/api/gift') {                 // 送礼：扣自己的筹码，给收礼人加人气
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const g = GIFTS[String(b.gift || '')];
       if (!g) return json(res, 200, { ok: false, err: '没有这个礼物' });
@@ -566,7 +616,7 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, chips: me.chips, to: to, pop: tu.pop, popToday: tu.popToday });
     }
     if (url === '/api/buyin') {                 // 带入牌桌：账户筹码 → 桌上筹码
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
       const amount = Math.max(0, Math.min(100000000, Math.round(Number(b.amount) || 0)));
@@ -578,7 +628,7 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, chips: u.chips, table: u.table });
     }
     if (url === '/api/cashout') {               // 离桌结算：桌上筹码 → 账户筹码
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
       const amount = Math.max(0, Math.min(100000000, Math.round(Number(b.amount) || 0)));
@@ -587,8 +637,19 @@ function handleApi(req, res, url, query) {
       saveDb();
       return json(res, 200, { ok: true, chips: u.chips, table: u.table });
     }
+    if (url === '/api/settleTable') {           // 离桌结算：只退回桌上剩余筹码，其余输光部分清零
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const amount = Math.max(0, Math.round(Number(b.amount) || 0));
+      const back = Math.min(amount, u.table || 0);
+      u.chips = (u.chips || 0) + back;
+      u.table = 0;
+      saveDb();
+      return json(res, 200, { ok: true, chips: u.chips, table: 0, back });
+    }
     if (url === '/api/reclaim') {               // 刷新/掉线后把留在桌上的筹码退回账户
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
       const back = u.table || 0;
@@ -596,7 +657,7 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, chips: u.chips, table: 0, back });
     }
     if (url === '/api/noticeRead') {
-      const s = sessions.get(t);
+      const s = validSession(t);
       if (s && db.users[s.user]) { normUser(db.users[s.user]).notes = []; saveDb(); }
       return json(res, 200, { ok: true });
     }
@@ -605,7 +666,8 @@ function handleApi(req, res, url, query) {
       rooms.forEach(room => {
         if (room.pass && room.pass.length) return;   // 公开房（无密码）才出现在大厅
         const humans = room.seats.filter(x => x.kind === 'human').length;
-        list.push({ code: room.code, owner: room.seats[0] ? room.seats[0].name : '房主', seats: room.seats.length, humans });
+        list.push({ code: room.code, owner: room.seats[0] ? room.seats[0].name : '房主', seats: room.seats.length, humans,
+          mode: (room.cfg && room.cfg.mode) || 'cash', startStack: room.startStack || 3000, ante: (room.cfg && room.cfg.ante) || 0 });
       });
       return json(res, 200, { ok: true, list });
     }
@@ -774,8 +836,15 @@ function handle(c, m) {
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
-    const room = { code, pass, hostId: c.id, started: false, startStack: 3000, seats: [], clients: new Map(),
-      cfg: { mode: 'cash', sb: 5, bb: 10, ante: 0, maxRebuys: 3, rebuyAmount: 1000, rebuyBelow: 300 } };
+    const dc = (m.cfg && typeof m.cfg === 'object') ? m.cfg : {};
+    const modes = ['cash', 'sng', 'mtt', 'squid'];
+    const room = { code, pass, hostId: c.id, started: false, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(),
+      cfg: { mode: modes.includes(dc.mode) ? dc.mode : 'cash',
+        sb: Math.max(1, Math.round(Number(dc.sb) || 5)), bb: Math.max(1, Math.round(Number(dc.bb) || 10)),
+        ante: Math.max(0, Math.round(Number(dc.ante) || 0)),
+        maxRebuys: Math.max(0, Math.min(20, Math.round(Number(dc.maxRebuys) || 3))),
+        rebuyAmount: Math.max(0, Math.round(Number(dc.rebuyAmount) || 1000)),
+        rebuyBelow: Math.max(0, Math.round(Number(dc.rebuyBelow) || 300)) } };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
@@ -827,7 +896,7 @@ function handle(c, m) {
   if (t === 'setCfg') {                     // 房主设置牌桌类型 / 补后手
     if (!isHost) return;
     const c = m.cfg || {};
-    const modes = ['cash', 'sng', 'mtt'];
+    const modes = ['cash', 'sng', 'mtt', 'squid'];
     room.cfg = {
       mode: modes.includes(c.mode) ? c.mode : 'cash',
       sb: Math.max(1, Math.round(Number(c.sb) || 5)),
@@ -920,6 +989,8 @@ function handle(c, m) {
 
 setInterval(() => { try { settleTick(); } catch (e) { console.log('[榜] 结算失败', e.message); } }, 30 * 1000);
 setTimeout(() => { try { settleTick(); } catch (e) {} }, 3000);
+// 定时清掉超过 3 分钟没心跳的过期会话
+setInterval(() => { sessions.forEach((_, tok) => { if (!sessOnline(sessions.get(tok))) sessions.delete(tok); }); }, 30 * 1000);
 
 server.listen(PORT, '0.0.0.0', () => {
   const nets = require('os').networkInterfaces();
