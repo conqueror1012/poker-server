@@ -798,6 +798,28 @@ function broadcastRoom(room, obj, exceptId) {
   room.clients.forEach(c => { if (c.id !== exceptId) send(c, obj); });
 }
 
+const MODE_LIST = ['cash', 'sng', 'mtt', 'squid'];
+function sanitizeCfg(dc) {
+  dc = (dc && typeof dc === 'object') ? dc : {};
+  const num = (v, def) => { const n = Number(v); return Number.isFinite(n) ? n : def; };
+  return {
+    mode: MODE_LIST.includes(dc.mode) ? dc.mode : 'cash',
+    sb: Math.max(1, Math.round(num(dc.sb, 5))),
+    bb: Math.max(1, Math.round(num(dc.bb, 10))),
+    ante: Math.max(0, Math.round(num(dc.ante, 0))),
+    handsPerLevel: Math.max(0, Math.round(num(dc.handsPerLevel, 0))),
+    levelMult: Math.max(1, Math.round(num(dc.levelMult, 1) * 100) / 100),
+    anteFromLevel: Math.max(0, Math.round(num(dc.anteFromLevel, 0))),
+    handsLimit: Math.max(0, Math.round(num(dc.handsLimit, 0))),
+    maxRebuys: Math.max(0, Math.min(20, Math.round(num(dc.maxRebuys, 3)))),
+    rebuyAmount: Math.max(0, Math.round(num(dc.rebuyAmount, 1000))),
+    rebuyBelow: Math.max(0, Math.round(num(dc.rebuyBelow, 300))),
+    squidPriceBB: Math.max(1, Math.min(5, Math.round(num(dc.squidPriceBB, 2)))),
+    squidProgressive: !!dc.squidProgressive,
+    think: Math.max(0, Math.min(120, Math.round(num(dc.think, 20))))
+  };
+}
+
 function userByNick(name) {
   if (!name) return null;
   const k = String(name).trim();
@@ -905,15 +927,8 @@ function handle(c, m) {
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
-    const dc = (m.cfg && typeof m.cfg === 'object') ? m.cfg : {};
-    const modes = ['cash', 'sng', 'mtt', 'squid'];
-    const room = { code, pass, hostId: c.id, started: false, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(),
-      cfg: { mode: modes.includes(dc.mode) ? dc.mode : 'cash',
-        sb: Math.max(1, Math.round(Number(dc.sb) || 5)), bb: Math.max(1, Math.round(Number(dc.bb) || 10)),
-        ante: Math.max(0, Math.round(Number(dc.ante) || 0)),
-        maxRebuys: Math.max(0, Math.min(20, Math.round(Number(dc.maxRebuys) || 3))),
-        rebuyAmount: Math.max(0, Math.round(Number(dc.rebuyAmount) || 1000)),
-        rebuyBelow: Math.max(0, Math.round(Number(dc.rebuyBelow) || 300)) } };
+    const cfg = sanitizeCfg(m.cfg);
+    const room = { code, pass, hostId: c.id, started: false, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(), cfg };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
@@ -964,17 +979,7 @@ function handle(c, m) {
   }
   if (t === 'setCfg') {                     // 房主设置牌桌类型 / 补后手
     if (!isHost) return;
-    const c = m.cfg || {};
-    const modes = ['cash', 'sng', 'mtt', 'squid'];
-    room.cfg = {
-      mode: modes.includes(c.mode) ? c.mode : 'cash',
-      sb: Math.max(1, Math.round(Number(c.sb) || 5)),
-      bb: Math.max(1, Math.round(Number(c.bb) || 10)),
-      ante: Math.max(0, Math.round(Number(c.ante) || 0)),
-      maxRebuys: Math.max(0, Math.min(20, Math.round(Number(c.maxRebuys) || 0))),
-      rebuyAmount: Math.max(0, Math.round(Number(c.rebuyAmount) || 0)),
-      rebuyBelow: Math.max(0, Math.round(Number(c.rebuyBelow) || 0))
-    };
+    room.cfg = sanitizeCfg(m.cfg);
     broadcastRoom(room, roomView(room));
     return;
   }
