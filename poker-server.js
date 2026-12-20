@@ -195,6 +195,7 @@ function normUser(u) {
   u.popDay = u.popDay || '';       // 人气日榜归属日
   u.popToday = u.popToday || 0;    // 今日人气
   u.notes = u.notes || [];         // 系统通知（榜单奖励等）
+  u.ach = u.ach || { unlocked: {}, count: {} };   // 成就勋章：解锁集合 + 达成次数
   u.optOut = !!u.optOut;           // true = 不参与排行：不上榜、不拿榜单奖励
   u.anonymous = !!u.anonymous;     // true = 匿名：榜单显示匿名人，仍参与排行、仍拿奖励
   return u;
@@ -228,7 +229,8 @@ function publicUser(k, u) {
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
     boost: u.boost || 0,
     chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0,
-    optOut: u.optOut, anonymous: u.anonymous
+    optOut: u.optOut, anonymous: u.anonymous,
+    ach: u.ach
   };
 }
 
@@ -706,6 +708,23 @@ function handleApi(req, res, url, query) {
       if (b.region != null) u.region = String(b.region || '其他').slice(0, 16);
       saveDb();
       return json(res, 200, { ok: true, avatar: u.avatar, region: u.region });
+    }
+
+    if (url === '/api/achieve') {
+      // 成就上报：服务端合并（解锁集合取并集，次数取较大值），作为成就的持久化来源
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const list = Array.isArray(b.list) ? b.list : (b.id ? [{ id: b.id, count: b.count }] : []);
+      list.forEach(it => {
+        const id = String((it && it.id) || '').slice(0, 24);
+        if (!/^[a-z0-9_]+$/.test(id)) return;
+        const c = Math.max(0, Math.round(Number(it && it.count) || 0));
+        u.ach.unlocked[id] = true;
+        u.ach.count[id] = Math.max(u.ach.count[id] || 0, c);
+      });
+      saveDb();
+      return json(res, 200, { ok: true, ach: u.ach });
     }
 
     if (url === '/api/privacy') {               // 榜单参与 / 匿名 开关
