@@ -67,31 +67,109 @@ const GIFTS = {
   rocket: { name: '火箭', icon: '🚀', cost: 20000, pop: 2500 }
 };
 /* 榜单奖励：每日 23:55 结算（人气日榜 / 段位周榜 / 筹码总榜） */
-const REWARD_RULES = [
-  { from: 1, to: 3, chips: 100000, label: '第 1–3 名 10 万筹码' },
-  { from: 4, to: 30, chips: 15000, label: '第 4–30 名 1.5 万筹码' },
-  { from: 31, to: 50, chips: 10000, label: '第 31–50 名 1 万筹码' }
+/* ---------------- 榜单奖励 ----------------
+   经济锚点：新号 50000 筹码；常见带入 1000–5000；一场 10 手正常波动约 ±3000。
+   日榜奖励应与「认真打几场」同量级，不能一把翻几倍身家：
+     第 1 名 ≈ 10 场收益（30000）、第 2 名 ≈ 7 场（20000）、第 3 名 ≈ 4 场（12000）
+     第 4–10 名 ≈ 2 场（6000）、第 11–50 名 ≈ 半场（1500）
+   段位榜最值钱（纯技术），人气榜次之（要花筹码送礼），筹码榜最低（本身就有钱，避免滚雪球） */
+const REWARD_BANDS = [
+  { from: 1, to: 1, chips: 30000, label: '第 1 名' },
+  { from: 2, to: 2, chips: 20000, label: '第 2 名' },
+  { from: 3, to: 3, chips: 12000, label: '第 3 名' },
+  { from: 4, to: 10, chips: 6000, label: '第 4–10 名' },
+  { from: 11, to: 50, chips: 1500, label: '第 11–50 名' }
 ];
-function rewardOf(rank) {
-  const r = REWARD_RULES.find(x => rank >= x.from && rank <= x.to);
-  return r ? r.chips : 0;
+const BOARD_FACTOR = { tier: 1, pop: 0.8, chips: 0.6 };
+const BOARD_TITLE = { tier: '段位榜', pop: '人气日榜', chips: '筹码总榜' };
+function rewardOf(rank, kind) {
+  const b = REWARD_BANDS.find(x => rank >= x.from && rank <= x.to);
+  if (!b) return 0;
+  const f = BOARD_FACTOR[kind] != null ? BOARD_FACTOR[kind] : 1;
+  return Math.round(b.chips * f / 100) * 100;
+}
+/* 给前端展示用的奖励表（按榜单类型算好实际筹码） */
+function rewardTable(kind) {
+  return REWARD_BANDS.map(b => {
+    const range = b.from === b.to ? `第 ${b.from} 名` : `第 ${b.from}–${b.to} 名`;
+    const chips = rewardOf(b.from, kind);
+    return { from: b.from, to: b.to, chips, range, label: range + ' ' + chips.toLocaleString() + ' 筹码' };
+  });
 }
 /* 段位周继承（参考英雄联盟软重置：掉约一个大段） */
 const TIER_INHERIT = { '王者': 2400, '宗师': 2000, '大师': 2000, '钻石': 1700, '白金': 1400, '黄金': 1100, '白银': 800, '青铜': 600, '黑铁': 0 };
 
-/* LoL 风格段位：积分越高段位越高 */
+/* LoL 风格段位：9 个大段，每段 4 个小段（IV → I），王者不分小段 */
 const TIERS = [
-  { name: '王者', min: 3300, color: '#f0c674' },
-  { name: '宗师', min: 2800, color: '#ff8d86' },
-  { name: '大师', min: 2400, color: '#c58bff' },
-  { name: '钻石', min: 2000, color: '#7fd6ff' },
-  { name: '白金', min: 1700, color: '#9ef0bd' },
-  { name: '黄金', min: 1400, color: '#f0d49d' },
-  { name: '白银', min: 1100, color: '#cfd8dc' },
-  { name: '青铜', min: 800, color: '#c89a6b' },
-  { name: '黑铁', min: 0, color: '#9aa7b4' }
+  { name: '王者', min: 3300, color: '#f0c674', icon: '👑' },
+  { name: '宗师', min: 2800, color: '#ff8d86', icon: '⚜️' },
+  { name: '大师', min: 2400, color: '#c58bff', icon: '🎖️' },
+  { name: '钻石', min: 2000, color: '#7fd6ff', icon: '💎' },
+  { name: '白金', min: 1700, color: '#9ef0bd', icon: '🔷' },
+  { name: '黄金', min: 1400, color: '#f0d49d', icon: '🥇' },
+  { name: '白银', min: 1100, color: '#cfd8dc', icon: '🥈' },
+  { name: '青铜', min: 800, color: '#c89a6b', icon: '🥉' },
+  { name: '黑铁', min: 0, color: '#9aa7b4', icon: '🪨' }
 ];
-function tierOf(points) { return TIERS.find(t => points >= t.min) || TIERS[TIERS.length - 1]; }
+const DIVS = ['IV', 'III', 'II', 'I'];
+function tierIndex(points) {
+  const p = Math.max(0, Math.round(points || 0));
+  for (let i = 0; i < TIERS.length; i++) if (p >= TIERS[i].min) return i;
+  return TIERS.length - 1;
+}
+function tierOf(points) { return TIERS[tierIndex(points)]; }
+/* 大段 + 小段 + 图标 + 升段距离（前后端同一套算法） */
+function tierInfo(points) {
+  const p = Math.max(0, Math.round(points || 0));
+  const idx = tierIndex(p), t = TIERS[idx];
+  const up = idx > 0 ? TIERS[idx - 1] : null;
+  if (!up) {
+    return { name: t.name, color: t.color, icon: t.icon, idx, min: t.min, points: p,
+      div: 0, divLabel: '', label: t.icon + ' ' + t.name, next: null, nextNeed: 0, nextLabel: '' };
+  }
+  const span = up.min - t.min, step = span / 4;
+  const div = Math.min(4, Math.max(1, 4 - Math.floor((p - t.min) / step)));
+  const divLabel = DIVS[4 - div];
+  const nextAt = Math.round(t.min + (5 - div) * step);
+  const nextLabel = div > 1 ? (t.name + ' ' + DIVS[5 - div]) : (up.name + ' IV');
+  return { name: t.name, color: t.color, icon: t.icon, idx, min: t.min, points: p,
+    div, divLabel, label: t.icon + ' ' + t.name + ' ' + divLabel,
+    next: { label: nextLabel, at: nextAt, color: div > 1 ? t.color : up.color },
+    nextNeed: Math.max(0, nextAt - p), nextLabel };
+}
+/* 段位成长曲线：低段上分快、高段上分慢（同样的表现，白银加得多、大师加得少） */
+function gainMult(points) {
+  if (points < 1100) return 1.3;    // 黑铁 / 青铜
+  if (points < 1400) return 1.2;    // 白银
+  if (points < 1700) return 1.1;    // 黄金
+  if (points < 2000) return 1.0;    // 白金
+  if (points < 2400) return 0.85;   // 钻石
+  if (points < 2800) return 0.7;    // 大师
+  if (points < 3300) return 0.55;   // 宗师
+  return 0.45;                      // 王者
+}
+function lossMult(points) {
+  if (points < 1100) return 0.6;    // 新手保护
+  if (points < 1400) return 0.8;
+  if (points < 2000) return 1.0;
+  if (points < 2400) return 1.05;
+  if (points < 2800) return 1.1;
+  return 1.15;
+}
+/* 周结算：每周软重置（本段位继承分 + 剩余进度折半），赛季初前 N 手积分加成 */
+const WEEK_BOOST_HANDS = 10, WEEK_BOOST_MULT = 1.5;
+function weekSettleUser(u, nowMs) {
+  const wk = weekKeyOf(nowMs || Date.now());
+  if (!u.weekKey) { u.weekKey = wk; u.boost = WEEK_BOOST_HANDS; return false; }
+  if (u.weekKey === wk) return false;
+  const old = u.points || 0;
+  const t = tierOf(old).name;
+  const floorP = typeof TIER_INHERIT[t] === 'number' ? TIER_INHERIT[t] : 0;
+  const np = Math.round(floorP + Math.max(0, old - floorP) / 2);
+  u.points = np; u.weekKey = wk; u.boost = WEEK_BOOST_HANDS;
+  if (np !== old) pushNote(u, '周结算：' + t + ' ' + old + ' → ' + np + ' 分（' + tierInfo(np).label + '），本周前 ' + WEEK_BOOST_HANDS + ' 手积分 ×' + WEEK_BOOST_MULT);
+  return true;
+}
 function normUser(u) {
   if (!u) return;
   u.avatar = u.avatar || '😀';
@@ -112,12 +190,15 @@ function normUser(u) {
 }
 function publicUser(k, u) {
   normUser(u);
-  const tier = tierOf(u.points);
+  weekSettleUser(u);
+  const ti = tierInfo(u.points);
   return {
     user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
     lossSum: u.lossSum, avgLoss: u.decisions ? Math.round(u.lossSum / u.decisions * 10) / 10 : 0,
-    points: u.points, tier: tier.name, color: tier.color, online: false,
+    points: u.points, tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, div: ti.div, divLabel: ti.divLabel,
+    nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
+    boost: u.boost || 0,
     chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0
   };
 }
@@ -144,33 +225,50 @@ function pushNote(u, text) {
   u.notes.push({ ts: Date.now(), text: String(text).slice(0, 200) });
   while (u.notes.length > 20) u.notes.shift();
 }
-/* 按某个指标排名并发筹码奖励 */
+/* 按某个指标排名并发筹码奖励（同一人同一天某个榜只发一次） */
 function settleBoard(kind, title, list) {
   list = list.filter(x => x && x.value > 0).sort((a, b) => b.value - a.value).slice(0, 50);
-  let paid = 0, top = [];
+  let paid = 0, top = [], paidCount = 0;
   list.forEach((row, i) => {
-    const rank = i + 1, reward = rewardOf(rank);
+    const rank = i + 1, reward = rewardOf(rank, kind);
     const u = db.users[row.k]; if (!u) return;
-    if (reward > 0) { u.chips = (u.chips || 0) + reward; paid += reward; }
-    if (rank <= 3) top.push(`${rank}.${u.nick || row.k}${reward ? ' +' + Math.round(reward / 10000) + '万' : ''}`);
-    pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 筹码` : `${title} 第 ${rank} 名`);
+    if (reward > 0) { normUser(u); u.chips = (u.chips || 0) + reward; paid += reward; paidCount++; }
+    if (rank <= 3) top.push(`${rank}.${u.nick || row.k}${reward ? ' +' + reward.toLocaleString() : ''}`);
+    pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 筹码` : `${title} 第 ${rank} 名（第 ${rank} 名无奖励）`);
   });
-  console.log('[榜] ' + title + ' 结算 ' + list.length + ' 人，发出筹码 ' + paid + (top.length ? '（' + top.join(' / ') + '）' : ''));
-  return list.length;
+  console.log('[榜] ' + title + ' 结算 ' + list.length + ' 人，' + paidCount + ' 人获奖，发出筹码 ' + paid + (top.length ? '（' + top.join(' / ') + '）' : ''));
+  return { rows: list.length, paidCount, paid, top };
+}
+/* 三个榜一起结（每天 23:59 一次） */
+function settleAllBoards(dayKey) {
+  db.settle = db.settle || {};
+  if (db.settle.day === dayKey) return db.settle.last;
+  const keys = Object.keys(db.users);
+  db.settle.day = dayKey;
+  const stat = {};
+  ['pop', 'tier', 'chips'].forEach(kind => {
+    const val = k => kind === 'pop' ? (db.users[k].popToday || 0) : kind === 'chips' ? (db.users[k].chips || 0) : (db.users[k].points || 0);
+    stat[kind] = settleBoard(kind, BOARD_TITLE[kind], keys.map(k => ({ k, value: val(k) })));
+  });
+  db.settle.last = { day: dayKey, at: Date.now(), stat };
+  console.log('[榜] ' + dayKey + ' 三榜结算完成');
+  saveDb();
+  return db.settle.last;
 }
 /* 每日 23:55 结算三榜；00:01 清空人气日榜；周一 00:01 段位继承 */
-function settleTick() {
-  const now = Date.now();
+function settleTick(nowOverride) {
+  // nowOverride 仅供 /api/admin/tick 测试「23:59 日结」「周一 00:01 继承」这两条时间分支
+  const now = nowOverride || Date.now();
   const day = dayKeyOf(now), week = weekKeyOf(now), p = hkParts(now);
   db.settle = db.settle || {};
-  // 23:55 之后结算（同一天只结算一次）
-  if ((p.h > 23 || (p.h === 23 && p.mi >= 55)) && db.settle.day !== day) {
-    db.settle.day = day;
-    const keys = Object.keys(db.users);
-    settleBoard('pop', '人气日榜', keys.map(k => ({ k, value: db.users[k].popToday || 0 })));
-    settleBoard('tier', '段位周榜', keys.map(k => ({ k, value: db.users[k].points || 0 })));
-    settleBoard('chips', '筹码总榜', keys.map(k => ({ k, value: db.users[k].chips || 0 })));
-    saveDb();
+  const mins = p.h * 60 + p.mi;
+  const dayKeyPrev = dayKeyOf(now - 86400000);
+  // 每天 23:59 结算三榜（同一天只结一次）
+  if (mins >= 23 * 60 + 59 && db.settle.day !== day) {
+    settleAllBoards(day);
+  } else if (db.settle.day && db.settle.day !== day && db.settle.day !== dayKeyPrev) {
+    // 23:59 那一刻服务器刚好重启/挂机没结到，等它下次醒着时补结昨天那一轮
+    settleAllBoards(dayKeyPrev);
   }
   // 00:01 人气日榜清零
   if ((p.h === 0 && p.mi >= 1) && db.settle.popReset !== day) {
@@ -178,18 +276,10 @@ function settleTick() {
     Object.keys(db.users).forEach(k => { db.users[k].popToday = 0; db.users[k].popDay = day; });
     saveDb();
   }
-  // 周一 00:01 段位继承
+  // 周一 00:01 周结算（软重置 + 新赛季加速）
   if (p.dow === 1 && p.h === 0 && p.mi >= 1 && db.settle.week !== week) {
     db.settle.week = week;
-    Object.keys(db.users).forEach(k => {
-      const u = db.users[k];
-      const t = tierOf(u.points || 0).name;
-      const to = TIER_INHERIT[t];
-      if (typeof to === 'number' && to !== u.points) {
-        pushNote(u, `新赛季段位继承：${t} → ${tierOf(to).name}（${u.points} → ${to} 分）`);
-        u.points = to;
-      }
-    });
+    Object.keys(db.users).forEach(k => { weekSettleUser(db.users[k], now); });
     saveDb();
   }
 }
@@ -293,7 +383,8 @@ function handleApi(req, res, url, query) {
       const salt = newSalt();
       db.users[user] = {
         nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code,
-        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0, points: 1000
+        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0, points: 1000,
+        weekKey: weekKeyOf(now), boost: WEEK_BOOST_HANDS
       };
       db.invites[code].used = true;
       db.invites[code].usedBy = user;
@@ -395,12 +486,29 @@ function handleApi(req, res, url, query) {
       const decisions = Math.max(0, Math.min(2000, Number(b.decisions) || 0));
       const lossSum = Math.max(0, Number(b.lossSum) || 0);
       const wonHands = Math.max(0, Math.min(200, Number(b.wonHands) || 0));
-      const delta = Math.max(-300, Math.min(300, Number(b.delta) || 0));
+      const raw = Math.max(-200, Math.min(200, Math.round(Number(b.delta) || 0)));
       u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
-      u.points = Math.max(0, Math.round(u.points + delta));
+      weekSettleUser(u);
+      const before = u.points || 0;
+      const flags = {};
+      let d = raw;
+      const gm = gainMult(before), lm = lossMult(before);
+      // 段位曲线：赢了乘上分系数、输了乘输分系数（低段快、高段慢）
+      if (d > 0) { d = Math.round(d * gm); if (gm > 1) flags.rush = true; else if (gm < 1) flags.damp = true; }
+      else if (d < 0) { d = Math.round(d * lm); if (lm < 1) flags.protect = true; else if (lm > 1) flags.punish = true; }
+      // 赛季初加速：每周前 10 手赢分 ×1.5，方便赛季开始往上冲
+      if (d > 0 && (u.boost || 0) > 0) { d = Math.round(d * WEEK_BOOST_MULT); u.boost = (u.boost || 0) - 1; flags.boost = true; }
+      d = Math.max(-300, Math.min(300, d));
+      u.points = Math.max(0, before + d);
+      const ti = tierInfo(u.points);
       saveDb();
-      const tier = tierOf(u.points);
-      return json(res, 200, { ok: true, points: u.points, tier: tier.name, color: tier.color, hands: u.hands });
+      return json(res, 200, {
+        ok: true, delta: d, raw, before, after: u.points, points: u.points, hands: u.hands,
+        tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, color: ti.color, div: ti.div, divLabel: ti.divLabel,
+        nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, boostLeft: u.boost || 0,
+        boost: !!flags.boost, protect: !!flags.protect, damp: !!flags.damp,
+        rush: !!flags.rush, punish: !!flags.punish, gainMult: gm, lossMult: lm
+      });
     }
     if (url === '/api/leaderboard') {
       const rows = Object.keys(db.users).map(k => publicUser(k, db.users[k]));
@@ -412,11 +520,29 @@ function handleApi(req, res, url, query) {
       const list = rows.filter(r => val(r) > 0).slice(0, 50);
       return json(res, 200, {
         ok: true, type, list,
-        rules: REWARD_RULES, gifts: GIFT_LIST,
-        settleAt: '每日 23:55 结算奖励', popReset: '人气日榜 每日 00:01 清零',
-        weekInherit: '段位周榜 每周一 00:01 按上赛季段位继承（掉约一大段）',
-        tierInherit: TIER_INHERIT
+        rules: rewardTable(type), bands: { tier: rewardTable('tier'), pop: rewardTable('pop'), chips: rewardTable('chips') },
+        gifts: GIFT_LIST,
+        settleAt: '每天 23:59 结算三个榜（段位榜 / 人气日榜 / 筹码总榜），奖励直接进账户筹码',
+        popReset: '人气日榜 每天 00:01 清零',
+        weekInherit: '段位榜每天结算；每周一 00:01 段位继承：按本段继承分 + 剩余进度折半，新赛季前 10 手积分 ×1.5',
+        tierInherit: TIER_INHERIT,
+        lastSettle: (db.settle && db.settle.last) || null
       });
+    }
+    if (url === '/api/admin/tick') {           // 测试用：用指定时间跑一次结算巡检
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const shift = Number(b.shift) || 0;
+      const at = Date.now() + shift;
+      settleTick(at);
+      const p2 = hkParts(at);
+      return json(res, 200, { ok: true, at, local: `${p2.y}-${p2.m}-${p2.d} ${p2.h}:${String(p2.mi).padStart(2, '0')} dow${p2.dow}`, day: db.settle.day, week: db.settle.week, stat: db.settle.last && db.settle.last.stat });
+    }
+    if (url === '/api/admin/settle') {         // 测试用：强制结算三榜
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      db.settle = db.settle || {};
+      if (b.force) db.settle.day = '';
+      const last = settleAllBoards(String(b.day || dayKeyOf(Date.now())));
+      return json(res, 200, { ok: true, day: last && last.day, at: last && last.at, boards: (last && last.stat) || {}, last });
     }
     if (url === '/api/gift') {                 // 送礼：扣自己的筹码，给收礼人加人气
       const s = sessions.get(t);
@@ -567,10 +693,12 @@ function roomView(room) {
     seats: room.seats.map((s, i) => {
       const u = s.kind === 'human' ? userBySeat(s) : null;
       const t = u ? tierOf(u.points || 0) : null;
+      const ti = u ? tierInfo(u.points || 0) : null;
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId,
         chips: u ? (u.chips || 0) : null,
         points: u ? (u.points || 0) : null,
-        tier: t ? t.name : null, color: t ? t.color : null };
+        tier: t ? t.name : null, color: t ? t.color : null,
+        tierLabel: ti ? ti.label : null, nextNeed: ti ? ti.nextNeed : null, nextLabel: ti ? ti.nextLabel : null };
     })
   };
 }
