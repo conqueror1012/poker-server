@@ -89,8 +89,28 @@ const REWARD_BANDS = [
   { from: 4, to: 10, chips: 6000, label: '第 4–10 名' },
   { from: 11, to: 50, chips: 1500, label: '第 11–50 名' }
 ];
-const BOARD_FACTOR = { tier: 1, pop: 0.8, chips: 0.6 };
-const BOARD_TITLE = { tier: '段位榜', pop: '人气日榜', chips: '积分总榜' };
+const BOARD_FACTOR = { tier: 1, pop: 0.8, chips: 0.6, ach: 1.2 };
+const BOARD_TITLE = { tier: '段位榜', pop: '人气日榜', chips: '积分总榜', ach: '成就榜' };
+
+/* ---------------- 成就分（与前端 ACH_DEFS 同一套：按难易度计分，总分 670） ----------------
+   易 10 / 中 20 / 难 30 / 极难 50。单项分值只用于算总分，不对玩家展示明细。 */
+const ACH_POINTS = { '易': 10, '中': 20, '难': 30, '极难': 50 };
+const ACH_TIER_OF = {
+  h_pair: '易', h_two: '易', h_trips: '中', h_straight: '中', h_flush: '中',
+  h_full: '难', h_quads: '难', h_sf: '难', h_royal: '极难',
+  a_hand10: '易', a_hand100: '中', a_hand500: '难', a_hand1k: '极难',
+  a_h1: '易', a_h10: '中', a_h50: '难',
+  a_c1w: '易', a_c10w: '难', a_c100w: '极难',
+  a_t_bz: '易', a_t_sy: '中', a_t_hj: '中', a_t_zs: '难', a_t_wz: '极难',
+  a_p10: '易', a_p100: '中', a_p500: '难'
+};
+const ACH_MAX = Object.keys(ACH_TIER_OF).reduce((s, id) => s + ACH_POINTS[ACH_TIER_OF[id]], 0);
+function achScore(u) {
+  const un = (u && u.ach && u.ach.unlocked) || {};
+  let s = 0;
+  Object.keys(ACH_TIER_OF).forEach(id => { if (un[id]) s += ACH_POINTS[ACH_TIER_OF[id]]; });
+  return s;
+}
 function rewardOf(rank, kind) {
   const b = REWARD_BANDS.find(x => rank >= x.from && rank <= x.to);
   if (!b) return 0;
@@ -230,7 +250,7 @@ function publicUser(k, u) {
     boost: u.boost || 0,
     chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0,
     optOut: u.optOut, anonymous: u.anonymous,
-    ach: u.ach
+    ach: u.ach, achScore: achScore(u), achMax: ACH_MAX
   };
 }
 
@@ -279,8 +299,9 @@ function settleAllBoards(dayKey) {
   const keys = Object.keys(db.users);
   db.settle.day = dayKey;
   const stat = {};
-  ['pop', 'tier', 'chips'].forEach(kind => {
-    const val = k => kind === 'pop' ? (db.users[k].popToday || 0) : kind === 'chips' ? (db.users[k].chips || 0) : (db.users[k].points || 0);
+  ['pop', 'tier', 'chips', 'ach'].forEach(kind => {
+    const val = k => kind === 'pop' ? (db.users[k].popToday || 0) : kind === 'chips' ? (db.users[k].chips || 0)
+      : kind === 'ach' ? achScore(db.users[k]) : (db.users[k].points || 0);
     stat[kind] = settleBoard(kind, BOARD_TITLE[kind], keys.map(k => ({ k, value: val(k) })));
   });
   db.settle.last = { day: dayKey, at: Date.now(), stat };
@@ -778,15 +799,18 @@ function handleApi(req, res, url, query) {
       const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
       rows.forEach(r => { r.online = liveSet.has(r.user); });
       const type = String(b.type || 'tier');
-      const val = r => type === 'pop' ? (r.popToday || 0) : type === 'chips' ? (r.chips || 0) : (r.points || 0);
+      const val = r => type === 'pop' ? (r.popToday || 0) : type === 'chips' ? (r.chips || 0)
+        : type === 'ach' ? (r.achScore || 0) : (r.points || 0);
       rows.sort((a, b2) => val(b2) - val(a));
       const list = rows.filter(r => val(r) > 0).slice(0, 50);
       return json(res, 200, {
-        ok: true, type, list,
+        ok: true, type, list, achMax: ACH_MAX,
         mePref: meU ? { optOut: !!meU.optOut, anonymous: !!meU.anonymous } : null,
-        rules: rewardTable(type), bands: { tier: rewardTable('tier'), pop: rewardTable('pop'), chips: rewardTable('chips') },
+        meAch: meU ? achScore(meU) : null,
+        rules: rewardTable(type),
+        bands: { tier: rewardTable('tier'), pop: rewardTable('pop'), chips: rewardTable('chips'), ach: rewardTable('ach') },
         gifts: GIFT_LIST,
-        settleAt: '每天 23:59 结算三个榜（段位榜 / 人气日榜 / 积分总榜），奖励直接进账户积分',
+        settleAt: '每天 23:59 结算四个榜（段位榜 / 人气日榜 / 积分总榜 / 成就榜），奖励直接进账户积分',
         popReset: '人气日榜 每天 00:01 清零',
         weekInherit: '段位榜每天结算；每周一 00:01 段位继承：按本段继承分 + 剩余进度折半，新赛季前 10 手积分 ×1.5',
         tierInherit: TIER_INHERIT,
