@@ -26,6 +26,11 @@ const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面
 const INVITE_TTL = 24 * 3600 * 1000;
 let db = { users: {}, invites: {}, gifts: {} };
 
+/* 异步批量落盘：内存 db 为唯一数据源，变更先标记 dirty，防抖合并成一次异步写入，
+   避免每次注册/登录/结算都同步 writeFileSync 阻塞事件循环。 */
+const SAVE_DEBOUNCE = 250;
+let dbDirty = false, dbSaving = false, dbFlushTimer = 0;
+
 /* 可选：把账号存到云端 KV（Upstash Redis REST），解决免费实例磁盘临时的问题
    环境变量：PK_KV_URL=https://xxx.upstash.io   PK_KV_TOKEN=xxxx             */
 const KV_URL = (process.env.PK_KV_URL || '').replace(/\/+$/, '');
@@ -317,10 +322,49 @@ function newSalt() { return crypto.randomBytes(8).toString('hex'); }
 
 function saveDb() {
   kvSave();
+  // 兼容开关：PK_SYNC_SAVE=1 时退回旧的同步写盘（仅用于压测对比，不推荐）
+  if (process.env.PK_SYNC_SAVE === '1') {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db, null, 1));
+      fs.renameSync(DB_FILE + '.tmp', DB_FILE);
+    } catch (e) { console.log('[db] 写入失败', e.message); }
+    return;
+  }
+  dbDirty = true;
+  if (dbFlushTimer) return;
+  dbFlushTimer = setTimeout(() => { dbFlushTimer = 0; flushDb(); }, SAVE_DEBOUNCE);
+}
+
+async function flushDb() {
+  if (dbSaving || !dbDirty) return;
+  dbSaving = true;
+  dbDirty = false;
+  let snapshot = '';
+  try {
+    // 先同步序列化出快照（单线程内一致），再异步写文件，避免写盘期间被并发改动
+    snapshot = JSON.stringify(db, null, 1);
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    const tmp = DB_FILE + '.tmp';
+    await fs.promises.writeFile(tmp, snapshot);
+    await fs.promises.rename(tmp, DB_FILE);
+  } catch (e) {
+    console.log('[db] 写入失败', e.message);
+    dbDirty = true;
+  }
+  dbSaving = false;
+  // 写入期间又有新变更：再排一次合并写入
+  if (dbDirty && !dbFlushTimer) dbFlushTimer = setTimeout(() => { dbFlushTimer = 0; flushDb(); }, SAVE_DEBOUNCE);
+}
+
+/* 退出前兜底：把尚未落盘的数据同步写一次，避免丢号 */
+function flushDbSync() {
+  if (!dbDirty) return;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db, null, 1));
     fs.renameSync(DB_FILE + '.tmp', DB_FILE);
+    dbDirty = false;
   } catch (e) { console.log('[db] 写入失败', e.message); }
 }
 async function loadDb() {
@@ -1161,3 +1205,9 @@ server.listen(PORT, '0.0.0.0', () => {
   ips.forEach(ip => console.log('  同一 WiFi 访问: http://' + ip + ':' + PORT));
   console.log('  本机访问: http://127.0.0.1:' + PORT);
 });
+
+/* 退出/被杀时兜底落盘，避免账号与积分丢失 */
+const shutdown = () => { flushDbSync(); process.exit(0); };
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+process.on('beforeExit', flushDbSync);
