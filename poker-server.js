@@ -23,7 +23,7 @@ const HTML = HTML_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch 
 const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // 云平台可挂持久卷：PK_DATA_DIR=/data
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
-const INVITE_TTL = 24 * 3600 * 1000;
+const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inviteState()
 let db = { users: {}, invites: {}, gifts: {} };
 
 /* 异步批量落盘：内存 db 为唯一数据源，变更先标记 dirty，防抖合并成一次异步写入，
@@ -426,7 +426,7 @@ function inviteState(code) {
   const iv = db.invites[code];
   if (!iv) return 'none';
   if (iv.used) return 'used';
-  if (Date.now() > iv.exp) return 'expired';
+  // 邀请码不设时间限制：只判断是否已被使用（老数据里的 exp 字段忽略）
   return 'valid';
 }
 
@@ -481,7 +481,6 @@ function handleApi(req, res, url, query) {
       const st = inviteState(code);
       if (st === 'none') return json(res, 200, { ok: false, err: '邀请码不存在，请向管理员索取' });
       if (st === 'used') return json(res, 200, { ok: false, err: '邀请码已被使用过，只能用一次' });
-      if (st === 'expired') return json(res, 200, { ok: false, err: '邀请码超过 24 小时，已失效' });
       const salt = newSalt();
       db.users[user] = {
         nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code,
@@ -597,12 +596,12 @@ function handleApi(req, res, url, query) {
 
     if (url === '/api/admin/invite') {
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
-      const n = Math.max(1, Math.min(20, Number(b.count) || 1));
+      const n = Math.max(1, Math.min(100, Math.round(Number(b.count) || 1)));
       const made = [];
       for (let i = 0; i < n; i++) {
         let c = genCode();
         while (db.invites[c]) c = genCode();
-        db.invites[c] = { created: now, exp: now + INVITE_TTL, used: false, by: (adminByToken(t) || {}).nick || '' };
+        db.invites[c] = { created: now, exp: 0, used: false, by: (adminByToken(t) || {}).nick || '' };   // exp:0 = 永久
         made.push(c);
       }
       saveDb();
@@ -614,7 +613,7 @@ function handleApi(req, res, url, query) {
       const list = Object.keys(db.invites).map(c => {
         const iv = db.invites[c];
         const st = inviteState(c);
-        return { code: c, created: iv.created, exp: iv.exp, used: !!iv.used, usedBy: iv.usedBy || '', usedAt: iv.usedAt || 0, state: st };
+        return { code: c, created: iv.created, exp: 0, used: !!iv.used, usedBy: iv.usedBy || '', usedAt: iv.usedAt || 0, state: st };
       }).sort((a, b2) => b2.created - a.created);
       return json(res, 200, { ok: true, list });
     }
