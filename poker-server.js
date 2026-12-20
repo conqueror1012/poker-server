@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 德州扑克 · 局域网房间服务器（Node 18+，零依赖）
+/* GTO策略与AI训练 · 局域网房间服务器（Node 18+，零依赖）
  * 用法：node poker-server.js [端口]
  * 房主电脑运行后，同一 WiFi 的朋友用手机浏览器打开 http://<房主内网IP>:8787 即可进入房间
  */
@@ -24,7 +24,7 @@ const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // �
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
 const INVITE_TTL = 24 * 3600 * 1000;
-let db = { users: {}, invites: {} };
+let db = { users: {}, invites: {}, gifts: {} };
 
 /* 可选：把账号存到云端 KV（Upstash Redis REST），解决免费实例磁盘临时的问题
    环境变量：PK_KV_URL=https://xxx.upstash.io   PK_KV_TOKEN=xxxx             */
@@ -314,6 +314,7 @@ async function loadDb() {
   if (remote && remote.users && Object.keys(remote.users).length) { db = remote; console.log('[kv] 已从云端 KV 载入 ' + Object.keys(db.users).length + ' 个账号'); }
   if (!db.users) db.users = {};
   if (!db.invites) db.invites = {};
+  if (!db.gifts) db.gifts = {};
   if (!db.users.admin) {
     const salt = newSalt();
     db.users.admin = { nick: 'admin', role: 'admin', salt, pw: pwHash('Lwq30885', salt), created: Date.now(), lastLogin: 0 };
@@ -478,6 +479,25 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, user: target, nick: u.nick || target, amount, chips: u.chips, table: u.table || 0 });
     }
 
+    if (url === '/api/admin/chipsBatch') {      // 管理员批量给勾选玩家增减积分
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const users = Array.isArray(b.users) ? b.users.map(x => String(x || '').trim()).filter(Boolean) : [];
+      let amount = Math.round(Number(b.amount) || 0);
+      if (!amount) return json(res, 200, { ok: false, err: '金额不能为 0' });
+      amount = Math.max(-100000000, Math.min(100000000, amount));
+      const applied = [], chips = {};
+      users.forEach(target => {
+        const u = db.users[target];
+        if (!u || u.role === 'admin') return;
+        normUser(u);
+        u.chips = Math.max(0, (u.chips || 0) + amount);
+        chips[target] = u.chips;
+        applied.push(target);
+      });
+      saveDb();
+      return json(res, 200, { ok: true, applied, count: applied.length, amount, chips });
+    }
+
     if (url === '/api/admin/invite') {
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
       const n = Math.max(1, Math.min(20, Number(b.count) || 1));
@@ -500,6 +520,56 @@ function handleApi(req, res, url, query) {
         return { code: c, created: iv.created, exp: iv.exp, used: !!iv.used, usedBy: iv.usedBy || '', usedAt: iv.usedAt || 0, state: st };
       }).sort((a, b2) => b2.created - a.created);
       return json(res, 200, { ok: true, list });
+    }
+
+    // ---------------- 福利积分（福利码） ----------------
+    function giftState(g) {
+      if (!g) return 'none';
+      if (Date.now() > g.exp) return 'expired';
+      return 'valid';
+    }
+    if (url === '/api/redeem') {               // 玩家兑换福利码
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const code = String(b.code || '').trim().toUpperCase();
+      const g = db.gifts[code];
+      if (!g) return json(res, 200, { ok: false, err: '福利积分无效，请检查福利码' });
+      if (Date.now() > g.exp) return json(res, 200, { ok: false, err: '福利积分已过期' });
+      if ((g.claimants || []).includes(s.user)) return json(res, 200, { ok: false, err: '你已领取过该福利码' });
+      const amount = Math.max(1, Math.round(g.amount || 0));
+      u.chips = (u.chips || 0) + amount;
+      g.claimants = g.claimants || [];
+      g.claimants.push(s.user);
+      g.claimCount = g.claimants.length;
+      saveDb();
+      return json(res, 200, { ok: true, amount, chips: u.chips, code });
+    }
+    if (url === '/api/admin/gift') {            // 管理员生成福利码
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const code = String(b.code || '').trim().toUpperCase();
+      if (!/^[A-Z0-9]{4,12}$/.test(code)) return json(res, 200, { ok: false, err: '福利码需 4–12 位字母或数字' });
+      if (db.gifts[code] || db.invites[code] || db.users[code]) return json(res, 200, { ok: false, err: '该福利码已被占用' });
+      const amount = Math.round(Number(b.amount) || 0);
+      if (amount < 1 || amount > 1000000) return json(res, 200, { ok: false, err: '积分额度需在 1–1,000,000 之间' });
+      const hours = Math.max(1, Math.min(720, Math.round(Number(b.hours) || 24)));
+      db.gifts[code] = { amount, created: now, exp: now + hours * 3600 * 1000, claimants: [], claimCount: 0, by: (adminByToken(t) || {}).nick || '' };
+      saveDb();
+      return json(res, 200, { ok: true, code, amount, hours, exp: db.gifts[code].exp });
+    }
+    if (url === '/api/admin/gifts') {
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const list = Object.keys(db.gifts).map(c => {
+        const g = db.gifts[c];
+        return { code: c, amount: g.amount, created: g.created, exp: g.exp, claimCount: g.claimCount || 0, claimants: g.claimants || [], state: giftState(g), by: g.by || '' };
+      }).sort((a, b2) => b2.created - a.created);
+      return json(res, 200, { ok: true, list });
+    }
+    if (url === '/api/admin/giftRevoke') {
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const code = String(b.code || '').trim().toUpperCase();
+      if (db.gifts[code]) { delete db.gifts[code]; saveDb(); }
+      return json(res, 200, { ok: true, code });
     }
 
     if (url === '/api/me') {
@@ -684,7 +754,7 @@ server = http.createServer((req, res) => {
     fs.readFile(HTML, (err, buf) => {
       if (err) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end('<!doctype html><meta charset="utf-8"><title>德州扑克账号服务器</title>'
+        res.end('<!doctype html><meta charset="utf-8"><title>GTO策略与AI训练 账号服务器</title>'
           + '<body style="font:15px/1.8 -apple-system,sans-serif;padding:28px;background:#0f1714;color:#dbe9e1">'
           + '<h2>账号服务器已在运行</h2>'
           + '<p>这个地址只提供账号 / 邀请码接口，游戏页面请用豆包里的链接打开，'
@@ -995,7 +1065,7 @@ server.listen(PORT, '0.0.0.0', () => {
   const nets = require('os').networkInterfaces();
   const ips = [];
   Object.values(nets).forEach(list => (list || []).forEach(n => { if (n.family === 'IPv4' && !n.internal) ips.push(n.address); }));
-  console.log('德州扑克房间服务器已启动');
+  console.log('GTO策略与AI训练 房间服务器已启动');
   console.log('  端口: ' + PORT);
   ips.forEach(ip => console.log('  同一 WiFi 访问: http://' + ip + ':' + PORT));
   console.log('  本机访问: http://127.0.0.1:' + PORT);
