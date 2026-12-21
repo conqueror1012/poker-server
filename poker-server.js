@@ -23,19 +23,18 @@ const HTML = HTML_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch 
 const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // 云平台可挂持久卷：PK_DATA_DIR=/data
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
-const OFFLINE_TTL = 45 * 1000;     // 联机房：45 秒没心跳即标记离线（座位保留，不踢出）
+const OFFLINE_TTL = 3 * 60 * 1000;  // 联机房：3 分钟没心跳即标记离线（座位保留，不踢出）
+const HOST_GRACE = 3 * 60 * 1000;   // 房主掉线后保留房间等待重连的时长；超时房间关闭
 const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inviteState()
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.7',
+  version: '3.14',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '建房默认带入自己的昵称；联机两端右上角菜单一致：去掉暂停牌局，复盘改为历史记录，弹幕设置纳入菜单',
-    '联机聊天框默认只显示一行，点击向上展开查看聊天记录；长时间未操作自动标记离线，在线玩家排在前面',
-    '点真人玩家不再显示查看类型，改为展示昵称、积分、段位；补码弹窗去掉「先不补，继续打」',
-    '修复房主联机房看不到麦克风图标；修复房主发言与快捷回复客人收不到弹幕和消息',
-    '收礼后即时刷新人气值并判定人气成就；单机对电脑退出同样先确认，再看自己与电脑的输赢积分，可返回主页或重新开始'
+    '结束对局的「本局结算」新增「本局解锁成就」：列出从牌局开始到结束期间新解锁的成就',
+    '每手结算面板不再额外插入成就块，保持原样简洁',
+    '修复「同花顺境」成就永远无法解锁的问题（之前只有皇家同花顺能判定）'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -81,13 +80,13 @@ const AD_REWARD = 500;
 const AD_DAILY_LIMIT = 3;
 const AD_COOLDOWN_MS = 20 * 1000;
 const GIFTS = {
-  heart: { name: '小心心', icon: '❤️', cost: 200, pop: 10 },
-  rose: { name: '玫瑰', icon: '🌹', cost: 500, pop: 30 },
-  beer: { name: '啤酒', icon: '🍺', cost: 800, pop: 50 },
-  cake: { name: '蛋糕', icon: '🎂', cost: 1200, pop: 80 },
-  car: { name: '跑车', icon: '🏎️', cost: 5000, pop: 400 },
-  crown: { name: '皇冠', icon: '👑', cost: 10000, pop: 1000 },
-  rocket: { name: '火箭', icon: '🚀', cost: 20000, pop: 2500 }
+  heart: { name: '小心心', icon: '❤️', cost: 1000, pop: 1 },
+  rose: { name: '玫瑰', icon: '🌹', cost: 2000, pop: 2 },
+  beer: { name: '啤酒', icon: '🍺', cost: 5000, pop: 5 },
+  cake: { name: '蛋糕', icon: '🎂', cost: 20000, pop: 20 },
+  car: { name: '跑车', icon: '🏎️', cost: 50000, pop: 50 },
+  crown: { name: '皇冠', icon: '👑', cost: 100000, pop: 100 },
+  rocket: { name: '火箭', icon: '🚀', cost: 200000, pop: 200 }
 };
 /* 榜单奖励：每日 23:55 结算（人气日榜 / 段位周榜 / 积分总榜） */
 /* ---------------- 榜单奖励 ----------------
@@ -524,6 +523,7 @@ function handleApi(req, res, url, query) {
       const token = crypto.randomBytes(16).toString('hex');
       sessions.set(token, { user, at: now, hb: now, token });
       u.lastLogin = now;
+      u.lastSeen = now;
       saveDb();
       return json(res, 200, { ok: true, token, user, nick: u.nick || user, role: u.role || 'player' });
     }
@@ -532,7 +532,7 @@ function handleApi(req, res, url, query) {
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
-      if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); }
+      if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); u.lastSeen = now; }
       s.hb = now;
       return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region,
         points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
@@ -569,6 +569,7 @@ function handleApi(req, res, url, query) {
         pub.online = liveSet.has(k);
         pub.created = u.created || 0;
         pub.lastLogin = u.lastLogin || 0;
+        pub.lastSeen = u.lastSeen || u.lastLogin || 0;
         pub.invite = u.invite || '';
         pub.devices = sessionsOf(k).filter(x => sessOnline(x)).length;
         return pub;
@@ -1097,11 +1098,16 @@ function cleanup(c) {
   const room = c.room && rooms.get(c.room);
   if (room) {
     const seat = room.seats.findIndex(s => s.id === c.id);
-    if (seat >= 0) room.seats[seat] = { kind: 'empty' };
-    if (room.hostId === c.id) {
-      broadcastRoom(room, { t: 'closed', msg: '房主离开了房间' });
-      rooms.delete(room.code);
-    } else {
+    const wasHost = room.hostId === c.id;
+    if (wasHost) {
+      // 房主掉线：立刻置离线、房间保留 HOST_GRACE 等待重连（不再直接解散）
+      room.hostOfflineAt = Date.now();
+      if (seat >= 0) room.seats[seat].id = 0;      // 保留 uid / 昵称，便于重连回到房主位
+      broadcastRoom(room, roomView(room));
+      broadcastRoom(room, { t: 'hostOffline', code: room.code, grace: HOST_GRACE }, c.id);
+    } else if (seat >= 0) {
+      if (room.started) room.seats[seat].id = 0;   // 对局中保留座位，等玩家重连（房主可请他离开）
+      else room.seats[seat] = { kind: 'empty' };
       broadcastRoom(room, roomView(room));
     }
   }
@@ -1135,18 +1141,36 @@ function handle(c, m) {
   if (t === 'join') {
     const code = String(m.room || '').trim().toUpperCase();
     const room = rooms.get(code);
-    if (!room) { send(c, { t: 'err', msg: '房间不存在，从公开大厅选一个，或确认房间号' }); return; }
+    if (!room) { send(c, { t: 'err', msg: '房间不存在或已结束', reason: 'gone' }); return; }
     if (room.pass && room.pass !== String(m.pass || '')) { send(c, { t: 'err', msg: '密码不对' }); return; }
-    if (room.started) { send(c, { t: 'err', msg: '这局已经开始了' }); return; }
-    const seat = room.seats.findIndex(s => s.kind === 'empty');
-    if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了' }); return; }
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
-    room.seats[seat] = { kind: 'human', name: String(m.name || ('玩家' + (seat + 1))).slice(0, 12), id: c.id, uid };
+    const nm = String(m.name || '').slice(0, 12);
+    // 先在已有座位里找自己（断线重连）：优先账号，其次游客昵称
+    let seat = -1;
+    room.seats.forEach((s, i) => {
+      if (seat >= 0 || s.kind !== 'human') return;
+      if (uid && s.uid && s.uid === uid) seat = i;
+      else if (!uid && !s.uid && nm && s.name === nm) seat = i;
+    });
+    const isRejoin = seat >= 0;
+    if (!isRejoin) {
+      if (room.started) { send(c, { t: 'err', msg: '这局已经开始了', reason: 'started' }); return; }
+      seat = room.seats.findIndex(s => s.kind === 'empty');
+      if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了', reason: 'full' }); return; }
+    }
+    const hostSeat = seat === 0;
+    room.seats[seat] = { kind: 'human', name: String((isRejoin && room.seats[seat].name) || nm || ('玩家' + (seat + 1))).slice(0, 12), id: c.id, uid: uid || room.seats[seat].uid || null };
+    // 清掉同账号的旧连接
+    room.clients.forEach((old, oid) => { if (old.seat === seat && oid !== c.id) room.clients.delete(oid); });
     room.clients.set(c.id, c);
     c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid;
-    send(c, { t: 'joined', code, seat, host: false });
+    if (hostSeat) { room.hostId = c.id; room.hostOfflineAt = 0; }
+    send(c, { t: 'joined', code, seat, host: hostSeat, rejoin: isRejoin, started: !!room.started });
     broadcastRoom(room, roomView(room));
+    // 通知房主：有玩家回来/进来，需要把当前牌局状态补发过去
+    const hc = hostSeat ? null : clients.get(room.hostId);
+    if (hc) send(hc, { t: 'peerJoin', seat, rejoin: isRejoin });
     return;
   }
 
@@ -1196,6 +1220,18 @@ function handle(c, m) {
     if (!(i > 0 && i < room.seats.length)) return;
     if (room.seats[i] && room.seats[i].kind === 'human') return;
     room.seats[i] = m.kind === 'ai' ? { kind: 'ai', name: String(m.name || '电脑').slice(0, 12), ai: String(m.ai || '') } : { kind: 'empty' };
+    broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'kick') {           // 房主请离线玩家离开牌桌
+    if (!isHost) return;
+    const i = Number(m.seat);
+    if (!(i > 0 && i < room.seats.length)) return;
+    const s = room.seats[i];
+    if (!s || s.kind !== 'human') return;
+    const cc = clients.get(s.id);
+    room.seats[i] = { kind: 'empty' };
+    if (cc) { send(cc, { t: 'kicked', msg: '房主请你离开了牌桌' }); cc.room = null; cc.seat = -1; }
     broadcastRoom(room, roomView(room));
     return;
   }
@@ -1256,7 +1292,20 @@ function handle(c, m) {
     if (host) send(host, { t: 'action', seat: c.seat, action: m.action });
     return;
   }
-  if (t === 'leave') { cleanup(c); rooms.delete(room.code); }
+  if (t === 'leave') {
+    if (isHost) {                                   // 房主主动离开：解散房间
+      broadcastRoom(room, { t: 'closed', msg: '房主离开了房间', reason: 'host-left' });
+      rooms.delete(room.code);
+      c.room = null;
+    } else {                                        // 玩家主动离开：空出座位
+      const seat = room.seats.findIndex(s => s.id === c.id);
+      if (seat >= 0) room.seats[seat] = { kind: 'empty' };
+      room.clients.delete(c.id);
+      c.room = null; c.seat = -1;
+      broadcastRoom(room, roomView(room));
+    }
+    return;
+  }
 }
 
 (async () => {
@@ -1273,6 +1322,12 @@ setInterval(() => { sessions.forEach((_, tok) => { if (!sessOnline(sessions.get(
 // 联机房在线状态扫描：有人转离线/回在线时，广播大厅视图给房内成员
 setInterval(() => {
   rooms.forEach(room => {
+    // 房主掉线超时：房间关闭，其余玩家回主页看结算
+    if (room.hostOfflineAt && Date.now() - room.hostOfflineAt > HOST_GRACE) {
+      broadcastRoom(room, { t: 'closed', msg: '房主 3 分钟未返回，房间已关闭', reason: 'host-timeout' });
+      rooms.delete(room.code);
+      return;
+    }
     const view = roomView(room);
     const sig = view.seats.map(s => `${s.seat}:${s.online ? 1 : 0}`).join('|');
     if (room._onlineSig !== sig) {
@@ -1280,7 +1335,7 @@ setInterval(() => {
       broadcastRoom(room, view);
     }
   });
-}, 10 * 1000);
+}, 5 * 1000);
 
 server.listen(PORT, '0.0.0.0', () => {
   const nets = require('os').networkInterfaces();
