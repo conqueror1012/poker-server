@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.23',
+  version: '3.26',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['重新登录后自动判定当前状态：对局中直接回到牌桌，房间内回到房间大厅，无对局进入大厅','断线/刷新重连入座不再重复带入积分；服务端返回账号当前所在房间，登录后可兜底恢复']
+  notes: ['联机房间发言不再弹座位气泡；退出房间改为左上角图标按钮','牌局设定参数支持手动输入；个人信息页顶部展示昵称/段位/排位分/人气/积分','管理员账号首页直接显示管理后台；空位加电脑改为下拉菜单选择类型']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -734,7 +734,8 @@ function handleApi(req, res, url, query) {
       let myRoom = null;
       for (const [code, room] of rooms) {
         const seat = (room.seats || []).find(x => x.kind === 'human' && x.uid === s.user);
-        if (seat) { myRoom = { code, started: !!room.started }; break; }
+        const judge = (room.judges || []).find(x => x.uid === s.user);
+        if (seat || judge) { myRoom = { code, started: !!room.started }; break; }
       }
       u.room = myRoom;
       return json(res, 200, { ok: true, me: u });
@@ -1038,6 +1039,11 @@ function roomView(room) {
     handNo: room.handNo || 0,
     startStack: room.startStack || 3000,
     cfg: room.cfg,
+    judges: (room.judges || []).map(j => {
+      const c = [...room.clients.values()].find(x => x.id === j.id);
+      const online = !!(c && Date.now() - c.hb < OFFLINE_TTL);
+      return { id: j.id || 0, name: j.name, online };
+    }),
     seats: room.seats.map((s, i) => {
       const u = s.kind === 'human' ? userBySeat(s) : null;
       const c = s.kind === 'human' ? [...room.clients.values()].find(x => x.id === s.id) : null;
@@ -1102,6 +1108,14 @@ function cleanup(c) {
   clients.delete(c.id);
   const room = c.room && rooms.get(c.room);
   if (room) {
+    if (c.role === 'judge') {
+      // 裁判掉线：保留席位与昵称等待重连，不影响牌局进行
+      const j = (room.judges || []).find(x => x.id === c.id);
+      if (j) j.id = 0;
+      broadcastRoom(room, roomView(room));
+      c.room = null;
+      return;
+    }
     const seat = room.seats.findIndex(s => s.id === c.id);
     const wasHost = room.hostId === c.id;
     if (wasHost) {
@@ -1130,7 +1144,7 @@ function handle(c, m) {
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
     const cfg = sanitizeCfg(m.cfg);
-    const room = { code, pass, hostId: c.id, started: false, handNo: 0, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(), cfg };
+    const room = { code, pass, hostId: c.id, started: false, handNo: 0, startStack: Number(m.stack) || 3000, seats: [], judges: [], clients: new Map(), cfg };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
@@ -1155,6 +1169,36 @@ function handle(c, m) {
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
     const nm = String(m.name || '').slice(0, 12);
+
+    // 裁判（观战者）：不占玩家座位，最多 3 人，掉线不影响牌局
+    if (m.role === 'judge') {
+      room.judges = room.judges || [];
+      // 从玩家座位转为裁判：腾出原玩家座位（同账号 / 同昵称游客）
+      room.seats.forEach((s, i) => {
+        if (s.kind !== 'human') return;
+        const hit = (uid && s.uid && s.uid === uid) || (!uid && !s.uid && s.name === nm);
+        if (hit) room.seats[i] = { kind: 'empty' };
+      });
+      let ji = room.judges.findIndex(j => (uid && j.uid && j.uid === uid) || (!uid && !j.uid && j.name === nm));
+      const isRejoin = ji >= 0;
+      if (!isRejoin) {
+        if (room.judges.length >= 3) { send(c, { t: 'err', msg: '裁判席已满（最多 3 人）' }); return; }
+        const jname = nm || ('裁判' + (room.judges.length + 1));
+        room.judges.push({ id: c.id, uid: uid || null, name: jname });
+        ji = room.judges.length - 1;
+      } else {
+        room.judges[ji].id = c.id;
+        if (uid) room.judges[ji].uid = uid;
+      }
+      room.clients.set(c.id, c);
+      c.room = code; c.seat = -1; c.role = 'judge'; c.name = room.judges[ji].name; c.uid = uid;
+      send(c, { t: 'joined', code, seat: -1, host: false, role: 'judge', rejoin: isRejoin, started: !!room.started });
+      broadcastRoom(room, roomView(room));
+      const hc = clients.get(room.hostId);
+      if (hc) send(hc, { t: 'peerJoin', seat: -1, rejoin: isRejoin, role: 'judge' });
+      return;
+    }
+
     // 先在已有座位里找自己（断线重连）：优先账号，其次游客昵称
     let seat = -1;
     room.seats.forEach((s, i) => {
@@ -1289,7 +1333,13 @@ function handle(c, m) {
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
     if (!isHost) return;
     if (m.handNo != null) room.handNo = m.handNo;
-    if (m.to !== undefined && m.to !== null) {
+    if (m.toJudge === true) {
+      // 公开牌桌状态（不含任何人手牌）：发给所有在线裁判观战
+      (room.judges || []).forEach(j => {
+        const jc = [...room.clients.values()].find(x => x.id === j.id);
+        if (jc) send(jc, m);
+      });
+    } else if (m.to !== undefined && m.to !== null) {
       const target = [...room.clients.values()].find(x => x.seat === m.to);
       if (target) send(target, m);
     } else {
@@ -1307,6 +1357,12 @@ function handle(c, m) {
       broadcastRoom(room, { t: 'closed', msg: '房主离开了房间', reason: 'host-left' });
       rooms.delete(room.code);
       c.room = null;
+    } else if (c.role === 'judge') {
+      // 裁判主动离开：直接移出裁判席
+      room.judges = (room.judges || []).filter(x => x.id !== c.id);
+      room.clients.delete(c.id);
+      c.room = null; c.seat = -1; c.role = null;
+      broadcastRoom(room, roomView(room));
     } else {                                        // 玩家主动离开：空出座位
       const seat = room.seats.findIndex(s => s.id === c.id);
       if (seat >= 0) room.seats[seat] = { kind: 'empty' };
