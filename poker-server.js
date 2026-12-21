@@ -23,20 +23,19 @@ const HTML = HTML_CANDIDATES.find(f => { try { return fs.existsSync(f); } catch 
 const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // 云平台可挂持久卷：PK_DATA_DIR=/data
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
+const OFFLINE_TTL = 45 * 1000;     // 联机房：45 秒没心跳即标记离线（座位保留，不踢出）
 const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inviteState()
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.5',
+  version: '3.7',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '联机开局不再自动补电脑：房主没主动加电脑时，桌上只有真实玩家',
-    '联机结算亮牌规则统一：弃牌者不公开手牌；赢家默认不亮牌，可主动选择亮出',
-    '联机牌桌右上角补上麦克风按钮，进房气泡提示位置与用途',
-    '联机对局达成成就会正常弹出提醒',
-    '退出联机先确认，再看本局各人输赢与积分变化，可返回主页或回到房间',
-    '点自己 ID 出快捷聊天，按住拖动选择、松手发送；点他人 ID 可送礼',
-    '送礼优先扣账户积分、不足再扣桌上；送礼有彩色弹幕与庆祝特效，可在弹幕设置里屏蔽'
+    '建房默认带入自己的昵称；联机两端右上角菜单一致：去掉暂停牌局，复盘改为历史记录，弹幕设置纳入菜单',
+    '联机聊天框默认只显示一行，点击向上展开查看聊天记录；长时间未操作自动标记离线，在线玩家排在前面',
+    '点真人玩家不再显示查看类型，改为展示昵称、积分、段位；补码弹窗去掉「先不补，继续打」',
+    '修复房主联机房看不到麦克风图标；修复房主发言与快捷回复客人收不到弹幕和消息',
+    '收礼后即时刷新人气值并判定人气成就；单机对电脑退出同样先确认，再看自己与电脑的输赢积分，可返回主页或重新开始'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -1035,9 +1034,11 @@ function roomView(room) {
     cfg: room.cfg,
     seats: room.seats.map((s, i) => {
       const u = s.kind === 'human' ? userBySeat(s) : null;
+      const c = s.kind === 'human' ? [...room.clients.values()].find(x => x.id === s.id) : null;
+      const online = !!(c && Date.now() - c.hb < OFFLINE_TTL);
       const t = u ? tierOf(u.points || 0) : null;
       const ti = u ? tierInfo(u.points || 0) : null;
-      return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId,
+      return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId, online,
         chips: u ? (u.chips || 0) : null,
         points: u ? (u.points || 0) : null,
         tier: t ? t.name : null, color: t ? t.color : null,
@@ -1053,7 +1054,7 @@ server.on('upgrade', (req, socket) => {
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   socket.setNoDelay(true);
 
-  const c = { id: ++seq, ws: socket, room: null, seat: -1, name: '' };
+  const c = { id: ++seq, ws: socket, room: null, seat: -1, name: '', hb: Date.now() };
   clients.set(c.id, c);
   let buf = Buffer.alloc(0);
 
@@ -1109,7 +1110,7 @@ function cleanup(c) {
 
 function handle(c, m) {
   const t = m.t;
-  if (t === 'ping') { send(c, { t: 'pong' }); return; }
+  if (t === 'ping') { c.hb = Date.now(); send(c, { t: 'pong' }); return; }
 
   if (t === 'create') {
     const code = String(m.room || '').trim().toUpperCase();
@@ -1268,6 +1269,18 @@ setInterval(() => { try { settleTick(); } catch (e) { console.log('[榜] 结算�
 setTimeout(() => { try { settleTick(); } catch (e) {} }, 3000);
 // 定时清掉超过 3 分钟没心跳的过期会话
 setInterval(() => { sessions.forEach((_, tok) => { if (!sessOnline(sessions.get(tok))) sessions.delete(tok); }); }, 30 * 1000);
+
+// 联机房在线状态扫描：有人转离线/回在线时，广播大厅视图给房内成员
+setInterval(() => {
+  rooms.forEach(room => {
+    const view = roomView(room);
+    const sig = view.seats.map(s => `${s.seat}:${s.online ? 1 : 0}`).join('|');
+    if (room._onlineSig !== sig) {
+      room._onlineSig = sig;
+      broadcastRoom(room, view);
+    }
+  });
+}, 10 * 1000);
 
 server.listen(PORT, '0.0.0.0', () => {
   const nets = require('os').networkInterfaces();
