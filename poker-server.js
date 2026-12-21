@@ -29,13 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.14',
+  version: '3.23',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: [
-    '结束对局的「本局结算」新增「本局解锁成就」：列出从牌局开始到结束期间新解锁的成就',
-    '每手结算面板不再额外插入成就块，保持原样简洁',
-    '修复「同花顺境」成就永远无法解锁的问题（之前只有皇家同花顺能判定）'
-  ]
+  notes: ['重新登录后自动判定当前状态：对局中直接回到牌桌，房间内回到房间大厅，无对局进入大厅','断线/刷新重连入座不再重复带入积分；服务端返回账号当前所在房间，登录后可兜底恢复']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -734,6 +730,13 @@ function handleApi(req, res, url, query) {
       const nu = normUser(db.users[s.user]);
       u.notices = (nu.notes || []).slice(-8);
       u.table = nu.table || 0;
+      // 账号当前所在房间：用于重新登录后自动回到牌桌 / 房间大厅
+      let myRoom = null;
+      for (const [code, room] of rooms) {
+        const seat = (room.seats || []).find(x => x.kind === 'human' && x.uid === s.user);
+        if (seat) { myRoom = { code, started: !!room.started }; break; }
+      }
+      u.room = myRoom;
       return json(res, 200, { ok: true, me: u });
     }
     if (url === '/api/updateProfile') {
@@ -926,7 +929,8 @@ function handleApi(req, res, url, query) {
         if (room.pass && room.pass.length) return;   // 公开房（无密码）才出现在大厅
         const humans = room.seats.filter(x => x.kind === 'human').length;
         list.push({ code: room.code, owner: room.seats[0] ? room.seats[0].name : '房主', seats: room.seats.length, humans,
-          mode: (room.cfg && room.cfg.mode) || 'cash', startStack: room.startStack || 3000, ante: (room.cfg && room.cfg.ante) || 0 });
+          mode: (room.cfg && room.cfg.mode) || 'cash', startStack: room.startStack || 3000, ante: (room.cfg && room.cfg.ante) || 0,
+          started: !!room.started, handNo: room.handNo || 0 });
       });
       return json(res, 200, { ok: true, list });
     }
@@ -1031,6 +1035,7 @@ function roomView(room) {
     public: !(room.pass && room.pass.length),
     owner: room.seats[0] ? room.seats[0].name : '房主',
     passSet: !!(room.pass && room.pass.length),
+    handNo: room.handNo || 0,
     startStack: room.startStack || 3000,
     cfg: room.cfg,
     seats: room.seats.map((s, i) => {
@@ -1125,7 +1130,7 @@ function handle(c, m) {
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
     const cfg = sanitizeCfg(m.cfg);
-    const room = { code, pass, hostId: c.id, started: false, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(), cfg };
+    const room = { code, pass, hostId: c.id, started: false, handNo: 0, startStack: Number(m.stack) || 3000, seats: [], clients: new Map(), cfg };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
@@ -1139,8 +1144,12 @@ function handle(c, m) {
   }
 
   if (t === 'join') {
-    const code = String(m.room || '').trim().toUpperCase();
-    const room = rooms.get(code);
+    let code = String(m.room || '').trim().toUpperCase();
+    let room = rooms.get(code);
+    if (!room) {
+      const pwd = String(m.pass || '');
+      for (const [rc, r] of rooms) { if (r.pass && r.pass === pwd) { room = r; code = rc; break; } }
+    }
     if (!room) { send(c, { t: 'err', msg: '房间不存在或已结束', reason: 'gone' }); return; }
     if (room.pass && room.pass !== String(m.pass || '')) { send(c, { t: 'err', msg: '密码不对' }); return; }
     const su = m.token ? sessions.get(m.token) : null;
@@ -1193,8 +1202,8 @@ function handle(c, m) {
     return;
   }
 
-  if (t === 'voice') {                      // 麦克风语音：房间内广播给其他人（不持久化）
-    broadcastRoom(room, { t: 'voice', name: c.name, pcm: String(m.pcm || '').slice(0, 200000), rate: Number(m.rate) || 16000 }, c.id);
+  if (t === 'voice') {                      // 麦克风语音：房间内广播给其他人（不持久化），带 seat 便于显示发言标记
+    broadcastRoom(room, { t: 'voice', name: c.name, seat: c.seat, pcm: String(m.pcm || '').slice(0, 200000), rate: Number(m.rate) || 16000 }, c.id);
     return;
   }
   if (t === 'setCfg') {                     // 房主设置牌桌类型 / 补后手
@@ -1279,6 +1288,7 @@ function handle(c, m) {
   }
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
     if (!isHost) return;
+    if (m.handNo != null) room.handNo = m.handNo;
     if (m.to !== undefined && m.to !== null) {
       const target = [...room.clients.values()].find(x => x.seat === m.to);
       if (target) send(target, m);
