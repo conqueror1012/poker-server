@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.29',
+  version: '3.31',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['动作分布（跟注/弃牌/加注）与摊牌赢率跨会话累计到服务端，画像优先展示历史累计','无样本时显示“—”，本地复盘数据作为回退']
+  notes: ['修复同名游客互相顶号：座位仍有在线连接时不再当成重连，正常安排新座位','排行榜顶部结算条重新排版；电脑座位不再显示喇叭图标']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -1212,12 +1212,19 @@ function handle(c, m) {
       return;
     }
 
-    // 先在已有座位里找自己（断线重连）：优先账号，其次游客昵称
+    // 同一个座位是否还有活着的连接（游客没有账号，只能靠连接存活判断是不是同一个人）
+    const seatAlive = i => {
+      const s = room.seats[i];
+      if (!s || !s.id) return false;
+      const cc = room.clients.get(s.id);
+      return !!(cc && cc.ws && !cc.ws.destroyed && cc.seat === i);
+    };
+    // 先在已有座位里找自己（断线重连）：优先账号，其次游客昵称（仅当那个座位当前已掉线，避免同名游客互相顶号）
     let seat = -1;
     room.seats.forEach((s, i) => {
       if (seat >= 0 || s.kind !== 'human') return;
       if (uid && s.uid && s.uid === uid) seat = i;
-      else if (!uid && !s.uid && nm && s.name === nm) seat = i;
+      else if (!uid && !s.uid && nm && s.name === nm && !seatAlive(i)) seat = i;
     });
     const isRejoin = seat >= 0;
     if (!isRejoin) {
