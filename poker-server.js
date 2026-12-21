@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.26',
+  version: '3.29',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['联机房间发言不再弹座位气泡；退出房间改为左上角图标按钮','牌局设定参数支持手动输入；个人信息页顶部展示昵称/段位/排位分/人气/积分','管理员账号首页直接显示管理后台；空位加电脑改为下拉菜单选择类型']
+  notes: ['动作分布（跟注/弃牌/加注）与摊牌赢率跨会话累计到服务端，画像优先展示历史累计','无样本时显示“—”，本地复盘数据作为回退']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -217,6 +217,11 @@ function normUser(u) {
   u.decisions = u.decisions || 0;
   u.lossSum = u.lossSum || 0;
   u.wonHands = u.wonHands || 0;
+  u.actCall = u.actCall || 0;       // 累计跟注次数
+  u.actFold = u.actFold || 0;       // 累计弃牌次数
+  u.actBet = u.actBet || 0;         // 累计加注/下注次数（bet/raise/allin）
+  u.showdown = u.showdown || 0;     // 累计摊牌次数
+  u.showdownWon = u.showdownWon || 0; // 累计摊牌赢下次数
   u.points = typeof u.points === 'number' ? u.points : 1000;
   u.chips = typeof u.chips === 'number' ? u.chips : CHIP_START;
   u.table = typeof u.table === 'number' ? u.table : 0;   // 已经带到牌桌上的积分（离桌/刷新时自动退回）
@@ -253,6 +258,7 @@ function publicUser(k, u) {
   return {
     user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
+    actCall: u.actCall, actFold: u.actFold, actBet: u.actBet, showdown: u.showdown, showdownWon: u.showdownWon,
     lossSum: u.lossSum, avgLoss: u.decisions ? Math.round(u.lossSum / u.decisions * 10) / 10 : 0,
     points: u.points, tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, div: ti.div, divLabel: ti.divLabel,
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
@@ -494,7 +500,8 @@ function handleApi(req, res, url, query) {
       const salt = newSalt();
       db.users[user] = {
         nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code,
-        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0, points: 1000,
+        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
+        actCall: 0, actFold: 0, actBet: 0, showdown: 0, showdownWon: 0, points: 1000,
         weekKey: weekKeyOf(now), boost: WEEK_BOOST_HANDS
       };
       db.invites[code].used = true;
@@ -784,8 +791,14 @@ function handleApi(req, res, url, query) {
       const decisions = Math.max(0, Math.min(2000, Number(b.decisions) || 0));
       const lossSum = Math.max(0, Number(b.lossSum) || 0);
       const wonHands = Math.max(0, Math.min(200, Number(b.wonHands) || 0));
+      const actCall = Math.max(0, Math.min(2000, Number(b.actCall) || 0));
+      const actFold = Math.max(0, Math.min(2000, Number(b.actFold) || 0));
+      const actBet = Math.max(0, Math.min(2000, Number(b.actBet) || 0));
+      const showdown = Math.max(0, Math.min(200, Number(b.showdown) || 0));
+      const showdownWon = Math.max(0, Math.min(200, Number(b.showdownWon) || 0));
       const raw = Math.max(-200, Math.min(200, Math.round(Number(b.delta) || 0)));
       u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
+      u.actCall += actCall; u.actFold += actFold; u.actBet += actBet; u.showdown += showdown; u.showdownWon += showdownWon;
       weekSettleUser(u);
       const before = u.points || 0;
       const flags = {};
