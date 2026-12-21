@@ -29,7 +29,7 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.35',
+  version: '3.40',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: ['房主身份跟随连接（裁判席往返后仍是房主）','房型 vis 校验 / 私人房不列出 / 座位偏好与换位 / 送礼房间内广播']
 };
@@ -1376,11 +1376,16 @@ function handle(c, m) {
     return;
   }
   if (t === 'chat') {
-    broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat });
+    // 自己的发言已在本地显示，回显排除发送人，避免自己界面重复两条
+    broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat }, c.id);
     return;
   }
   if (t === 'show') {                          // 赢家主动亮牌：广播给房间内其他人
     broadcastRoom(room, { t: 'show', seat: Number(m.seat), show: true }, c.id);
+    return;
+  }
+  if (t === 'announce') {                      // 倒计时 / 欢迎等语音播报：转发给房内其他人
+    broadcastRoom(room, { t: 'announce', text: String(m.text || '').slice(0, 80) }, c.id);
     return;
   }
   if (t === 'gift') {                           // 送礼事件：广播给房间内其他人（彩色弹幕/特效）
