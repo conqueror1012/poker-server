@@ -24,6 +24,21 @@ const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // �
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
 const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inviteState()
+
+// 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
+const APP_META = {
+  version: '3.5',
+  url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
+  notes: [
+    '联机开局不再自动补电脑：房主没主动加电脑时，桌上只有真实玩家',
+    '联机结算亮牌规则统一：弃牌者不公开手牌；赢家默认不亮牌，可主动选择亮出',
+    '联机牌桌右上角补上麦克风按钮，进房气泡提示位置与用途',
+    '联机对局达成成就会正常弹出提醒',
+    '退出联机先确认，再看本局各人输赢与积分变化，可返回主页或回到房间',
+    '点自己 ID 出快捷聊天，按住拖动选择、松手发送；点他人 ID 可送礼',
+    '送礼优先扣账户积分、不足再扣桌上；送礼有彩色弹幕与庆祝特效，可在弹幕设置里屏蔽'
+  ]
+};
 let db = { users: {}, invites: {}, gifts: {} };
 
 /* 异步批量落盘：内存 db 为唯一数据源，变更先标记 dirty，防抖合并成一次异步写入，
@@ -459,6 +474,7 @@ function adminByToken(t) {
 function handleApi(req, res, url, query) {
   if (req.method === 'OPTIONS') { json(res, 200, {}); return; }   // 预检：必须带 CORS 头，而且 204 不能带 body
   if (url === '/api/ping') { json(res, 200, { ok: true, server: 'poker', time: Date.now() }); return; }
+  if (url === '/api/version') { json(res, 200, { ok: true, version: APP_META.version, url: APP_META.url, notes: APP_META.notes }); return; }
 
   readBody(req, b => {
     const now = Date.now();
@@ -841,8 +857,15 @@ function handleApi(req, res, url, query) {
       if (!target) return json(res, 200, { ok: false, err: '收礼玩家不存在（礼物只能送给登录玩家）' });
       if (to.toLowerCase() === s.user.toLowerCase()) return json(res, 200, { ok: false, err: '不能送给自己' });
       const me = normUser(db.users[s.user]);
-      if ((me.chips || 0) < g.cost) return json(res, 200, { ok: false, err: '积分不足' });
-      me.chips -= g.cost;
+      // 优先扣账户积分，账户不够再扣桌上积分（桌上剩余为带入后未结算部分）
+      const cost = g.cost;
+      let fromTable = 0;
+      if ((me.chips || 0) >= cost) me.chips -= cost;
+      else {
+        fromTable = cost - (me.chips || 0);
+        if ((me.table || 0) < fromTable) return json(res, 200, { ok: false, err: '积分不足（账户与桌上积分都不够）' });
+        me.chips = 0; me.table -= fromTable;
+      }
       const tu = normUser(target);
       const day = dayKeyOf(Date.now());
       if (tu.popDay !== day) { tu.popDay = day; tu.popToday = 0; }
@@ -850,7 +873,7 @@ function handleApi(req, res, url, query) {
       tu.popToday = (tu.popToday || 0) + g.pop;
       pushNote(tu, `${me.nick || s.user} 送了你 ${g.icon}${g.name}，人气 +${g.pop}`);
       saveDb();
-      return json(res, 200, { ok: true, chips: me.chips, to: to, pop: tu.pop, popToday: tu.popToday });
+      return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, pop: tu.pop, popToday: tu.popToday });
     }
     if (url === '/api/buyin') {                 // 带入牌桌：账户积分 → 桌上积分
       const s = validSession(t);
@@ -1207,6 +1230,14 @@ function handle(c, m) {
   }
   if (t === 'chat') {
     broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat });
+    return;
+  }
+  if (t === 'show') {                          // 赢家主动亮牌：广播给房间内其他人
+    broadcastRoom(room, { t: 'show', seat: Number(m.seat), show: true }, c.id);
+    return;
+  }
+  if (t === 'gift') {                           // 送礼事件：广播给房间内其他人（彩色弹幕/特效）
+    broadcastRoom(room, { t: 'gift', name: c.name, to: String(m.to || ''), icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
     return;
   }
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
