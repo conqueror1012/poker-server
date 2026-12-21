@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.32',
+  version: '3.34',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['大厅换座 / 房主当裁判 / 裁判玩家来回切换','礼物按账号或昵称匹配，收礼徽章同步到座位']
+  notes: ['建房三类型：公开房 / 公开私人 / 私人房，私密房需设密码','加入房间按房型校验密码；私人房不在大厅列出','联机座位偏好与换位、送礼事件房间内广播加固']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -84,13 +84,13 @@ const GIFTS = {
   crown: { name: '皇冠', icon: '👑', cost: 100000, pop: 100 },
   rocket: { name: '火箭', icon: '🚀', cost: 200000, pop: 200 }
 };
-/* 榜单奖励：每日 23:55 结算（人气日榜 / 段位周榜 / 积分总榜） */
+/* 榜单奖励：每日 23:59 结算四个榜（段位榜 / 人气榜 / 积分榜 / 成就榜） */
 /* ---------------- 榜单奖励 ----------------
    经济锚点：新号 50000 积分；常见带入 1000–5000；一场 10 手正常波动约 ±3000。
    日榜奖励应与「认真打几场」同量级，不能一把翻几倍身家：
      第 1 名 ≈ 10 场收益（30000）、第 2 名 ≈ 7 场（20000）、第 3 名 ≈ 4 场（12000）
      第 4–10 名 ≈ 2 场（6000）、第 11–50 名 ≈ 半场（1500）
-   段位榜最值钱（纯技术），人气榜次之（要花积分送礼），积分总榜最低（本身就有积分，避免滚雪球） */
+   段位榜最值钱（纯技术），人气榜次之（要花积分送礼），积分榜最低（本身就有积分，避免滚雪球） */
 const REWARD_BANDS = [
   { from: 1, to: 1, chips: 30000, label: '第 1 名' },
   { from: 2, to: 2, chips: 20000, label: '第 2 名' },
@@ -99,7 +99,7 @@ const REWARD_BANDS = [
   { from: 11, to: 50, chips: 1500, label: '第 11–50 名' }
 ];
 const BOARD_FACTOR = { tier: 1, pop: 0.8, chips: 0.6, ach: 1.2 };
-const BOARD_TITLE = { tier: '段位榜', pop: '人气日榜', chips: '积分总榜', ach: '成就榜' };
+const BOARD_TITLE = { tier: '段位榜', pop: '人气榜', chips: '积分榜', ach: '成就榜' };
 
 /* ---------------- 成就分（与前端 ACH_DEFS 同一套：按难易度计分，总分 670） ----------------
    易 10 / 中 20 / 难 30 / 极难 50。单项分值只用于算总分，不对玩家展示明细。 */
@@ -226,8 +226,9 @@ function normUser(u) {
   u.chips = typeof u.chips === 'number' ? u.chips : CHIP_START;
   u.table = typeof u.table === 'number' ? u.table : 0;   // 已经带到牌桌上的积分（离桌/刷新时自动退回）
   u.pop = u.pop || 0;              // 累计人气
-  u.popDay = u.popDay || '';       // 人气日榜归属日
-  u.popToday = u.popToday || 0;    // 今日人气
+  u.popDay = u.popDay || '';       // 人气归属日（历史字段，保留兼容）
+  u.popToday = u.popToday || 0;    // 今日人气（历史字段，保留兼容）
+  u.popWeek = u.popWeek || 0;      // 本周人气（人气榜口径，每周一 00:01 重置）
   u.notes = u.notes || [];         // 系统通知（榜单奖励等）
   u.ach = u.ach || { unlocked: {}, count: {} };   // 成就勋章：解锁集合 + 达成次数
   u.optOut = !!u.optOut;           // true = 不参与排行：不上榜、不拿榜单奖励
@@ -263,7 +264,7 @@ function publicUser(k, u) {
     points: u.points, tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, div: ti.div, divLabel: ti.divLabel,
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
     boost: u.boost || 0,
-    chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0,
+    chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0, popWeek: u.popWeek || 0,
     optOut: u.optOut, anonymous: u.anonymous,
     ach: u.ach, achScore: achScore(u), achMax: ACH_MAX
   };
@@ -315,16 +316,16 @@ function settleAllBoards(dayKey) {
   db.settle.day = dayKey;
   const stat = {};
   ['pop', 'tier', 'chips', 'ach'].forEach(kind => {
-    const val = k => kind === 'pop' ? (db.users[k].popToday || 0) : kind === 'chips' ? (db.users[k].chips || 0)
+    const val = k => kind === 'pop' ? (db.users[k].popWeek || 0) : kind === 'chips' ? (db.users[k].chips || 0)
       : kind === 'ach' ? achScore(db.users[k]) : (db.users[k].points || 0);
     stat[kind] = settleBoard(kind, BOARD_TITLE[kind], keys.map(k => ({ k, value: val(k) })));
   });
   db.settle.last = { day: dayKey, at: Date.now(), stat };
-  console.log('[榜] ' + dayKey + ' 三榜结算完成');
+  console.log('[榜] ' + dayKey + ' 四榜结算完成');
   saveDb();
   return db.settle.last;
 }
-/* 每日 23:55 结算三榜；00:01 清空人气日榜；周一 00:01 段位继承 */
+/* 每日 23:59 结算四榜；周一 00:01 段位继承 + 人气榜重置 */
 function settleTick(nowOverride) {
   // nowOverride 仅供 /api/admin/tick 测试「23:59 日结」「周一 00:01 继承」这两条时间分支
   const now = nowOverride || Date.now();
@@ -332,23 +333,21 @@ function settleTick(nowOverride) {
   db.settle = db.settle || {};
   const mins = p.h * 60 + p.mi;
   const dayKeyPrev = dayKeyOf(now - 86400000);
-  // 每天 23:59 结算三榜（同一天只结一次）
+  // 每天 23:59 结算四榜（同一天只结一次）
   if (mins >= 23 * 60 + 59 && db.settle.day !== day) {
     settleAllBoards(day);
   } else if (db.settle.day && db.settle.day !== day && db.settle.day !== dayKeyPrev) {
     // 23:59 那一刻服务器刚好重启/挂机没结到，等它下次醒着时补结昨天那一轮
     settleAllBoards(dayKeyPrev);
   }
-  // 00:01 人气日榜清零
-  if ((p.h === 0 && p.mi >= 1) && db.settle.popReset !== day) {
-    db.settle.popReset = day;
-    Object.keys(db.users).forEach(k => { db.users[k].popToday = 0; db.users[k].popDay = day; });
-    saveDb();
-  }
-  // 周一 00:01 周结算（软重置 + 新赛季加速）
+  // 周一 00:01 周结算：段位继承（软重置 + 新赛季加速）+ 人气榜清零重置
   if (p.dow === 1 && p.h === 0 && p.mi >= 1 && db.settle.week !== week) {
     db.settle.week = week;
-    Object.keys(db.users).forEach(k => { weekSettleUser(db.users[k], now); });
+    Object.keys(db.users).forEach(k => {
+      const u = db.users[k];
+      weekSettleUser(u, now);
+      u.popWeek = 0;
+    });
     saveDb();
   }
 }
@@ -831,9 +830,10 @@ function handleApi(req, res, url, query) {
       const liveSet = new Set(); sessions.forEach(x => { if (sessOnline(x)) liveSet.add(x.user); });
       rows.forEach(r => { r.online = liveSet.has(r.user); });
       const type = String(b.type || 'tier');
-      const val = r => type === 'pop' ? (r.popToday || 0) : type === 'chips' ? (r.chips || 0)
+      const val = r => type === 'pop' ? (r.popWeek || 0) : type === 'chips' ? (r.chips || 0)
         : type === 'ach' ? (r.achScore || 0) : (r.points || 0);
       rows.sort((a, b2) => val(b2) - val(a));
+      // 人气榜上榜要求本周人气值非 0；其余榜按指标 > 0 过滤
       const list = rows.filter(r => val(r) > 0).slice(0, 50);
       return json(res, 200, {
         ok: true, type, list, achMax: ACH_MAX,
@@ -842,9 +842,9 @@ function handleApi(req, res, url, query) {
         rules: rewardTable(type),
         bands: { tier: rewardTable('tier'), pop: rewardTable('pop'), chips: rewardTable('chips'), ach: rewardTable('ach') },
         gifts: GIFT_LIST,
-        settleAt: '每天 23:59 结算四个榜（段位榜 / 人气日榜 / 积分总榜 / 成就榜），奖励直接进账户积分',
-        popReset: '人气日榜 每天 00:01 清零',
-        weekInherit: '段位榜每天结算；每周一 00:01 段位继承：按本段继承分 + 剩余进度折半，新赛季前 10 手积分 ×1.5',
+        settleAt: '每天 23:59 结算四个榜（段位榜 / 人气榜 / 积分榜 / 成就榜），奖励直接进账户积分',
+        popReset: '人气榜每周一 00:01 重置',
+        weekInherit: '段位榜每周一 00:01 段位继承：按本段继承分 + 剩余进度折半，新赛季前 10 手积分 ×1.5',
         tierInherit: TIER_INHERIT,
         lastSettle: (db.settle && db.settle.last) || null
       });
@@ -889,9 +889,10 @@ function handleApi(req, res, url, query) {
       if (tu.popDay !== day) { tu.popDay = day; tu.popToday = 0; }
       tu.pop = (tu.pop || 0) + g.pop;
       tu.popToday = (tu.popToday || 0) + g.pop;
+      tu.popWeek = (tu.popWeek || 0) + g.pop;
       pushNote(tu, `${me.nick || s.user} 送了你 ${g.icon}${g.name}，人气 +${g.pop}`);
       saveDb();
-      return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, pop: tu.pop, popToday: tu.popToday });
+      return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, pop: tu.pop, popToday: tu.popToday, popWeek: tu.popWeek });
     }
     if (url === '/api/buyin') {                 // 带入牌桌：账户积分 → 桌上积分
       const s = validSession(t);
@@ -941,7 +942,7 @@ function handleApi(req, res, url, query) {
     if (url === '/api/rooms') {
       const list = [];
       rooms.forEach(room => {
-        if (room.pass && room.pass.length) return;   // 公开房（无密码）才出现在大厅
+        if (room.vis === 'private') return;   // 私人房不在大厅列出
         const humans = room.seats.filter(x => x.kind === 'human').length;
         list.push({ code: room.code, owner: room.seats[0] ? room.seats[0].name : '房主', seats: room.seats.length, humans,
           mode: (room.cfg && room.cfg.mode) || 'cash', startStack: room.startStack || 3000, ante: (room.cfg && room.cfg.ante) || 0,
@@ -1047,7 +1048,8 @@ function roomView(room) {
     t: 'lobby',
     code: room.code,
     started: !!room.started,
-    public: !(room.pass && room.pass.length),
+    vis: room.vis || 'open',
+    public: room.vis !== 'private' && !(room.pass && room.pass.length),
     owner: room.seats[0] ? room.seats[0].name : '房主',
     passSet: !!(room.pass && room.pass.length),
     handNo: room.handNo || 0,
@@ -1154,12 +1156,14 @@ function handle(c, m) {
 
   if (t === 'create') {
     const code = String(m.room || '').trim().toUpperCase();
-    const pass = String(m.pass || '');
+    const vis = ['open', 'pubpriv', 'private'].includes(m.vis) ? m.vis : 'open';
+    const pass = vis === 'open' ? '' : String(m.pass || '');
+    if (vis !== 'open' && !pass) { send(c, { t: 'err', msg: '私密房请先设置密码' }); return; }
     if (!/^[A-Z0-9]{3,8}$/.test(code)) { send(c, { t: 'err', msg: '房间号用 3-8 位字母或数字' }); return; }
     if (rooms.has(code)) { send(c, { t: 'err', msg: '这个房间号已被占用，换一个' }); return; }
     const n = Math.max(2, Math.min(9, Number(m.seats) || 6));
     const cfg = sanitizeCfg(m.cfg);
-    const room = { code, pass, hostId: c.id, started: false, handNo: 0, startStack: Number(m.stack) || 3000, seats: [], judges: [], clients: new Map(), cfg };
+    const room = { code, pass, vis, hostId: c.id, started: false, handNo: 0, startStack: Number(m.stack) || 3000, seats: [], judges: [], clients: new Map(), cfg };
     for (let i = 0; i < n; i++) room.seats.push({ kind: 'empty' });
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
@@ -1236,7 +1240,9 @@ function handle(c, m) {
     const isRejoin = seat >= 0;
     if (!isRejoin) {
       if (room.started) { send(c, { t: 'err', msg: '这局已经开始了', reason: 'started' }); return; }
-      seat = room.seats.findIndex(s => s.kind === 'empty');
+      const pref = Number(m.seat);
+      if (Number.isInteger(pref) && pref >= 0 && pref < room.seats.length && room.seats[pref].kind === 'empty') seat = pref;
+      else seat = room.seats.findIndex(s => s.kind === 'empty');
       if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了', reason: 'full' }); return; }
     }
     const hostSeat = seat === 0;
