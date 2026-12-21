@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.31',
+  version: '3.32',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['修复同名游客互相顶号：座位仍有在线连接时不再当成重连，正常安排新座位','排行榜顶部结算条重新排版；电脑座位不再显示喇叭图标']
+  notes: ['大厅换座 / 房主当裁判 / 裁判玩家来回切换','礼物按账号或昵称匹配，收礼徽章同步到座位']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -870,9 +870,10 @@ function handleApi(req, res, url, query) {
       const g = GIFTS[String(b.gift || '')];
       if (!g) return json(res, 200, { ok: false, err: '没有这个礼物' });
       const to = String(b.to || '').trim();
-      const target = db.users[to];
+      let target = db.users[to];
+      if (!target) target = Object.values(db.users).find(u => u.nick && String(u.nick).toLowerCase() === to.toLowerCase()) || null;
       if (!target) return json(res, 200, { ok: false, err: '收礼玩家不存在（礼物只能送给登录玩家）' });
-      if (to.toLowerCase() === s.user.toLowerCase()) return json(res, 200, { ok: false, err: '不能送给自己' });
+      if (target.user && target.user.toLowerCase() === s.user.toLowerCase()) return json(res, 200, { ok: false, err: '不能送给自己' });
       const me = normUser(db.users[s.user]);
       // 优先扣账户积分，账户不够再扣桌上积分（桌上剩余为带入后未结算部分）
       const cost = g.cost;
@@ -1064,6 +1065,7 @@ function roomView(room) {
       const t = u ? tierOf(u.points || 0) : null;
       const ti = u ? tierInfo(u.points || 0) : null;
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId, online,
+        acct: u ? u.user : null,
         chips: u ? (u.chips || 0) : null,
         points: u ? (u.points || 0) : null,
         tier: t ? t.name : null, color: t ? t.color : null,
@@ -1212,6 +1214,11 @@ function handle(c, m) {
       return;
     }
 
+    // 裁判回到玩家席：先把自己从裁判席移除
+    if (m.role !== 'judge') {
+      room.judges = (room.judges || []).filter(j => !((uid && j.uid && j.uid === uid) || (!uid && !j.uid && j.name === nm)));
+    }
+
     // 同一个座位是否还有活着的连接（游客没有账号，只能靠连接存活判断是不是同一个人）
     const seatAlive = i => {
       const s = room.seats[i];
@@ -1296,6 +1303,28 @@ function handle(c, m) {
     broadcastRoom(room, roomView(room));
     return;
   }
+  if (t === 'moveSeat') {       // 玩家在大厅点空位换座（对局未开始时）
+    const su = m.token ? sessions.get(m.token) : null;
+    const uid2 = su ? su.user : null;
+    const nm2 = String(c.name || '').slice(0, 12);
+    if (room.started) { send(c, { t: 'err', msg: '牌局已开始，不能换座' }); return; }
+    const target = Number(m.seat);
+    if (!Number.isInteger(target) || target < 0 || target >= room.seats.length) return;
+    if (room.seats[target].kind !== 'empty') { send(c, { t: 'err', msg: '这个座位已有人' }); return; }
+    let cur = -1;
+    room.seats.forEach((s, i) => {
+      if (s.kind !== 'human') return;
+      if ((uid2 && s.uid && s.uid === uid2) || (!uid2 && !s.uid && s.name === nm2)) cur = i;
+    });
+    if (cur < 0) { send(c, { t: 'err', msg: '你当前没有玩家座位' }); return; }
+    const old = room.seats[cur];
+    room.seats[target] = { kind: 'human', name: old.name, id: c.id, uid: uid2 || old.uid || null };
+    room.seats[cur] = { kind: 'empty' };
+    c.seat = target;
+    room.clients.set(c.id, c);
+    broadcastRoom(room, roomView(room));
+    return;
+  }
   if (t === 'kick') {           // 房主请离线玩家离开牌桌
     if (!isHost) return;
     const i = Number(m.seat);
@@ -1347,7 +1376,13 @@ function handle(c, m) {
     return;
   }
   if (t === 'gift') {                           // 送礼事件：广播给房间内其他人（彩色弹幕/特效）
-    broadcastRoom(room, { t: 'gift', name: c.name, to: String(m.to || ''), icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
+    const toWho = String(m.to || '');
+    let toSeat = -1;
+    room.seats.forEach((s, i) => {
+      if (s.kind !== 'human') return;
+      if (s.name === toWho || (s.uid && toWho && s.uid === toWho)) toSeat = i;
+    });
+    broadcastRoom(room, { t: 'gift', name: c.name, to: toWho, toSeat, icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
     return;
   }
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
