@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.40',
+  version: '3.45',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['房主身份跟随连接（裁判席往返后仍是房主）','房型 vis 校验 / 私人房不列出 / 座位偏好与换位 / 送礼房间内广播']
+  notes: ['礼物中继补 toSeat/toName，收礼人定位更准','客人与房主的礼物弹幕、特效同步可见']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -1391,11 +1391,16 @@ function handle(c, m) {
   if (t === 'gift') {                           // 送礼事件：广播给房间内其他人（彩色弹幕/特效）
     const toWho = String(m.to || '');
     let toSeat = -1;
-    room.seats.forEach((s, i) => {
-      if (s.kind !== 'human') return;
-      if (s.name === toWho || (s.uid && toWho && s.uid === toWho)) toSeat = i;
-    });
-    broadcastRoom(room, { t: 'gift', name: c.name, to: toWho, toSeat, icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
+    const hint = Number(m.toSeat);
+    if (Number.isInteger(hint) && hint >= 0 && hint < room.seats.length && room.seats[hint] && room.seats[hint].kind === 'human') toSeat = hint;
+    if (toSeat < 0) {
+      room.seats.forEach((s, i) => {
+        if (s.kind !== 'human') return;
+        if (s.name === toWho || (s.uid && toWho && s.uid === toWho)) toSeat = i;
+      });
+    }
+    const toName = (toSeat >= 0 && room.seats[toSeat] && room.seats[toSeat].name) || '';
+    broadcastRoom(room, { t: 'gift', name: c.name, to: toWho, toSeat, toName, icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
     return;
   }
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
@@ -1418,6 +1423,11 @@ function handle(c, m) {
   if (t === 'action') {         // 客户端行动：转给房主
     const host = clients.get(room.hostId);
     if (host) send(host, { t: 'action', seat: c.seat, action: m.action });
+    return;
+  }
+  if (t === 'rebuy') {          // 客人补码请求：转给房主端引擎回补
+    const host = clients.get(room.hostId);
+    if (host) send(host, { t: 'rebuy', seat: Number(m.seat) });
     return;
   }
   if (t === 'leave') {
