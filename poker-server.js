@@ -29,9 +29,9 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.34',
+  version: '3.35',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['建房三类型：公开房 / 公开私人 / 私人房，私密房需设密码','加入房间按房型校验密码；私人房不在大厅列出','联机座位偏好与换位、送礼事件房间内广播加固']
+  notes: ['房主身份跟随连接（裁判席往返后仍是房主）','房型 vis 校验 / 私人房不列出 / 座位偏好与换位 / 送礼房间内广播']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -1211,7 +1211,7 @@ function handle(c, m) {
       }
       room.clients.set(c.id, c);
       c.room = code; c.seat = -1; c.role = 'judge'; c.name = room.judges[ji].name; c.uid = uid;
-      send(c, { t: 'joined', code, seat: -1, host: false, role: 'judge', rejoin: isRejoin, started: !!room.started });
+      send(c, { t: 'joined', code, seat: -1, host: room.hostId === c.id, role: 'judge', rejoin: isRejoin, started: !!room.started });
       broadcastRoom(room, roomView(room));
       const hc = clients.get(room.hostId);
       if (hc) send(hc, { t: 'peerJoin', seat: -1, rejoin: isRejoin, role: 'judge' });
@@ -1245,13 +1245,15 @@ function handle(c, m) {
       else seat = room.seats.findIndex(s => s.kind === 'empty');
       if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了', reason: 'full' }); return; }
     }
-    const hostSeat = seat === 0;
+    // 房主身份跟随人（连接），不绑定座位：房主去裁判席再回来仍是房主；只有空房第一个入座者才成为房主
+    const wasHost = room.hostId === c.id;
+    const hostSeat = wasHost || (!room.hostId && seat === 0);
     room.seats[seat] = { kind: 'human', name: String((isRejoin && room.seats[seat].name) || nm || ('玩家' + (seat + 1))).slice(0, 12), id: c.id, uid: uid || room.seats[seat].uid || null };
     // 清掉同账号的旧连接
     room.clients.forEach((old, oid) => { if (old.seat === seat && oid !== c.id) room.clients.delete(oid); });
     room.clients.set(c.id, c);
     c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid;
-    if (hostSeat) { room.hostId = c.id; room.hostOfflineAt = 0; }
+    if (wasHost || !room.hostId) { room.hostId = c.id; room.hostOfflineAt = 0; }
     send(c, { t: 'joined', code, seat, host: hostSeat, rejoin: isRejoin, started: !!room.started });
     broadcastRoom(room, roomView(room));
     // 通知房主：有玩家回来/进来，需要把当前牌局状态补发过去
