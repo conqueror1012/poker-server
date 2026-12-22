@@ -29,9 +29,14 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.57',
+  version: '3.64',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['AI 全面升级：范围化翻前开池 + 对手范围胜率 + 赔率/牌面/桌面倾向剥削','AI 新增技术水平系数，难度越高失误越少，四级强度单调递增','难度档位重排：新手 / 中等 / 地狱 / 职业，设置页展示出场风格与强度']
+  notes: [
+    '结算页玩家名后标注本手位置（BTN/SB/BB/UTG…）',
+    '修好结算页结束后再开局时结算浮层残留的问题',
+    '亮牌落后时可选盖牌或亮牌认输，5 秒不操作自动盖牌',
+    '摊牌亮牌规则：最后下注/加注者先亮，顺时针进行；落后可盖牌或亮牌认输，电脑默认亮牌认输',
+    '桌面中央显示赢家与牌型，5 秒自动进结算或点击立刻结算','横屏与电脑端布局重做：双列牌桌、贴底下注区、宽屏居中','等待/结算提示改为卡片式，操作区不再忽大忽小','修好窄屏遮挡与弹层层级，成就提示排队展示']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -1513,6 +1518,11 @@ function handle(c, m) {
   if (t === 'action') {         // 客户端行动：转给房主
     const host = clients.get(room.hostId);
     if (host) send(host, { t: 'action', seat: c.seat, action: m.action });
+    return;
+  }
+  if (t === 'reveal') {         // 摊牌亮牌阶段：客人的「盖牌 / 亮牌认输」选择转给房主
+    const host = clients.get(room.hostId);
+    if (host) send(host, { t: 'reveal', seat: c.seat, choice: m.choice === 'muck' ? 'muck' : 'show' });
     return;
   }
   if (t === 'rebuy') {          // 客人补码请求：转给房主端引擎回补
