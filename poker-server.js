@@ -24,14 +24,14 @@ const DATA_DIR = process.env.PK_DATA_DIR || path.join(__dirname, 'data');  // �
 const DB_FILE = path.join(DATA_DIR, 'accounts.json');
 const ONLINE_TTL = 180 * 1000;     // 心跳 3 分钟内算在线；关掉页面没登出也会自动转离线
 const OFFLINE_TTL = 3 * 60 * 1000;  // 联机房：3 分钟没心跳即标记离线（座位保留，不踢出）
-const HOST_GRACE = 3 * 60 * 1000;   // 房主掉线后保留房间等待重连的时长；超时房间关闭
+const HOST_GRACE = 10 * 60 * 1000;  // 房主掉线后保留房间等待重连的时长；超时房间关闭
 const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inviteState()
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.45',
+  version: '3.57',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
-  notes: ['礼物中继补 toSeat/toName，收礼人定位更准','客人与房主的礼物弹幕、特效同步可见']
+  notes: ['AI 全面升级：范围化翻前开池 + 对手范围胜率 + 赔率/牌面/桌面倾向剥削','AI 新增技术水平系数，难度越高失误越少，四级强度单调递增','难度档位重排：新手 / 中等 / 地狱 / 职业，设置页展示出场风格与强度']
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -292,6 +292,46 @@ function pushNote(u, text) {
   u.notes.push({ ts: Date.now(), text: String(text).slice(0, 200) });
   while (u.notes.length > 20) u.notes.shift();
 }
+/* ---------------- 每日任务 ----------------
+   奖励锚点对齐榜单：日榜第 1 名 30,000、第 4–10 名 6,000、第 11–50 名 1,500。
+   单任务 800–8,000 之间，全部做完约 4 万，和「认真打一天 + 拿个榜一」同量级。 */
+const TASK_DEFS = [
+  { id: 'hands_10', name: '打满 10 手', desc: '任意模式完成 10 手牌', kind: 'hands', target: 10, chips: 800 },
+  { id: 'hands_30', name: '打满 30 手', desc: '任意模式完成 30 手牌', kind: 'hands', target: 30, chips: 2000 },
+  { id: 'hands_60', name: '打满 60 手', desc: '任意模式完成 60 手牌', kind: 'hands', target: 60, chips: 4000 },
+  { id: 'pair_5', name: '凑出 5 次「一对」', desc: '摊牌时你的成牌是一对', kind: 'type', cat: 1, target: 5, chips: 1000 },
+  { id: 'straight_2', name: '凑出 2 次「顺子」', desc: '摊牌时你的成牌是顺子', kind: 'type', cat: 4, target: 2, chips: 3000 },
+  { id: 'flush_2', name: '凑出 2 次「同花」', desc: '摊牌时你的成牌是同花', kind: 'type', cat: 5, target: 2, chips: 3000 },
+  { id: 'full_1', name: '凑出 1 次「葫芦」', desc: '摊牌时你的成牌是葫芦', kind: 'type', cat: 6, target: 1, chips: 4000 },
+  { id: 'quads_1', name: '凑出 1 次「四条」', desc: '摊牌时你的成牌是四条', kind: 'type', cat: 7, target: 1, chips: 6000 },
+  { id: 'sf_1', name: '凑出 1 次「同花顺」', desc: '含皇家同花顺，摊牌时成牌为同花顺', kind: 'type', cat: 8, target: 1, chips: 8000 },
+  { id: 'tour_1', name: '锦标赛拿第 1 名', desc: 'SNG / MTT 锦标赛最后站着的是你', kind: 'tour', target: 1, chips: 8000 }
+];
+/* 每天一个计数桶：手数 / 获胜手数 / 各牌型次数 / 锦标赛冠军数 */
+function dayBucket(u) {
+  const k = dayKeyOf(Date.now());
+  if (!u.day || u.day.k !== k) u.day = { k, hands: 0, wins: 0, types: {}, tour: 0 };
+  if (!u.day.types) u.day.types = {};
+  return u.day;
+}
+function taskProgress(u, def) {
+  const d = dayBucket(u);
+  if (def.kind === 'hands') return d.hands || 0;
+  if (def.kind === 'wins') return d.wins || 0;
+  if (def.kind === 'tour') return d.tour || 0;
+  if (def.kind === 'type') return (d.types && d.types[def.cat]) || 0;
+  return 0;
+}
+function taskList(u) {
+  const d = dayBucket(u);
+  const cl = (u.taskClaim && u.taskClaim.k === d.k) ? u.taskClaim.ids || [] : [];
+  return TASK_DEFS.map(def => {
+    const n = Math.min(def.target, taskProgress(u, def));
+    return { id: def.id, name: def.name, desc: def.desc, target: def.target, n,
+      chips: def.chips, claimed: cl.includes(def.id), ready: n >= def.target && !cl.includes(def.id) };
+  });
+}
+
 /* 按某个指标排名并发积分奖励（同一人同一天某个榜只发一次） */
 function settleBoard(kind, title, list) {
   list = list.filter(x => x && x.value > 0 && !db.users[x.k]?.optOut).sort((a, b) => b.value - a.value).slice(0, 50);
@@ -303,7 +343,7 @@ function settleBoard(kind, title, list) {
     const display = u.anonymous ? anonNick(row.k) : (u.nick || row.k);
     if (reward > 0) { u.chips = (u.chips || 0) + reward; paid += reward; paidCount++; }
     if (rank <= 3) top.push(`${rank}.${display}${reward ? ' +' + reward.toLocaleString() : ''}`);
-    pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 积分` : `${title} 第 ${rank} 名（第 ${rank} 名无奖励）`);
+    pushNote(u, reward > 0 ? `${title} 第 ${rank} 名，奖励 ${reward.toLocaleString()} 积分` : `${title} 第 ${rank} 名，本轮未获奖（前 50 名内有奖励）`);
   });
   console.log('[榜] ' + title + ' 结算 ' + list.length + ' 人，' + paidCount + ' 人获奖，发出积分 ' + paid + (top.length ? '（' + top.join(' / ') + '）' : ''));
   return { rows: list.length, paidCount, paid, top };
@@ -798,6 +838,12 @@ function handleApi(req, res, url, query) {
       const raw = Math.max(-200, Math.min(200, Math.round(Number(b.delta) || 0)));
       u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
       u.actCall += actCall; u.actFold += actFold; u.actBet += actBet; u.showdown += showdown; u.showdownWon += showdownWon;
+      // 每日任务计数：手数 / 获胜手 / 摊牌牌型
+      const dbk = dayBucket(u);
+      dbk.hands = (dbk.hands || 0) + hands;
+      if (wonHands > 0) dbk.wins = (dbk.wins || 0) + wonHands;
+      const catN = Number(b.cat);
+      if (Number.isFinite(catN) && catN >= 0 && catN <= 8) dbk.types[catN] = (dbk.types[catN] || 0) + 1;
       weekSettleUser(u);
       const before = u.points || 0;
       const flags = {};
@@ -819,6 +865,38 @@ function handleApi(req, res, url, query) {
         boost: !!flags.boost, protect: !!flags.protect, damp: !!flags.damp,
         rush: !!flags.rush, punish: !!flags.punish, gainMult: gm, lossMult: lm
       });
+    }
+    if (url === '/api/tasks') {                 // 每日任务进度
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const d = dayBucket(u);
+      saveDb();
+      return json(res, 200, { ok: true, day: d.k, chips: u.chips || 0, tasks: taskList(u) });
+    }
+    if (url === '/api/taskClaim') {             // 领取每日任务奖励（每天每个任务一次）
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const def = TASK_DEFS.find(x => x.id === String(b.id || ''));
+      if (!def) return json(res, 200, { ok: false, err: '没有这个任务' });
+      const d = dayBucket(u);
+      if (!u.taskClaim || u.taskClaim.k !== d.k) u.taskClaim = { k: d.k, ids: [] };
+      if (u.taskClaim.ids.includes(def.id)) return json(res, 200, { ok: false, err: '今天的奖励已经领过了', tasks: taskList(u) });
+      if (taskProgress(u, def) < def.target) return json(res, 200, { ok: false, err: '还没完成这个任务', tasks: taskList(u) });
+      u.taskClaim.ids.push(def.id);
+      u.chips = (u.chips || 0) + def.chips;
+      saveDb();
+      return json(res, 200, { ok: true, got: def.chips, chips: u.chips, tasks: taskList(u) });
+    }
+    if (url === '/api/taskEvent') {             // 锦标赛冠军之类的事件上报
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const d = dayBucket(u);
+      if (b.tour) d.tour = (d.tour || 0) + 1;
+      saveDb();
+      return json(res, 200, { ok: true, day: d.k, tour: d.tour || 0, tasks: taskList(u) });
     }
     if (url === '/api/leaderboard') {
       const meS = validSession(t);
@@ -1168,6 +1246,8 @@ function handle(c, m) {
     const su = m.token ? sessions.get(m.token) : null;
     const uid = su ? su.user : null;
     room.seats[0] = { kind: 'human', name: String(m.name || '房主').slice(0, 12), id: c.id, uid };
+    room.hostUid = uid || null;
+    room.hostName = room.seats[0].name;
     rooms.set(code, room);
     room.clients.set(c.id, c);
     c.room = code; c.seat = 0; c.name = room.seats[0].name; c.uid = uid;
@@ -1246,14 +1326,24 @@ function handle(c, m) {
       if (seat < 0) { send(c, { t: 'err', msg: '房间已经坐满了', reason: 'full' }); return; }
     }
     // 房主身份跟随人（连接），不绑定座位：房主去裁判席再回来仍是房主；只有空房第一个入座者才成为房主
-    const wasHost = room.hostId === c.id;
+    // 刷新/断线重连：原房主连接已不在，但新连接身份（账号优先，其次昵称）对得上 → 仍旧是房主
+    const hostConn = clients.get(room.hostId);
+    const hostAlive = !!(hostConn && hostConn.ws && !hostConn.ws.destroyed && hostConn !== c);
+    const sameHost = (room.hostUid && uid && room.hostUid === uid)
+      || (!room.hostUid && room.hostName && nm && room.hostName === nm);
+    const wasHost = room.hostId === c.id || (!hostAlive && sameHost);
     const hostSeat = wasHost || (!room.hostId && seat === 0);
     room.seats[seat] = { kind: 'human', name: String((isRejoin && room.seats[seat].name) || nm || ('玩家' + (seat + 1))).slice(0, 12), id: c.id, uid: uid || room.seats[seat].uid || null };
     // 清掉同账号的旧连接
     room.clients.forEach((old, oid) => { if (old.seat === seat && oid !== c.id) room.clients.delete(oid); });
     room.clients.set(c.id, c);
     c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid;
-    if (wasHost || !room.hostId) { room.hostId = c.id; room.hostOfflineAt = 0; }
+    if (wasHost || !room.hostId) {
+      const back = !!room.hostOfflineAt;
+      room.hostId = c.id; room.hostOfflineAt = 0;
+      room.hostUid = uid || room.hostUid || null; room.hostName = room.seats[seat].name;
+      if (back) broadcastRoom(room, { t: 'hostBack', code: room.code }, c.id);   // 通知全房：房主回来了
+    }
     send(c, { t: 'joined', code, seat, host: hostSeat, rejoin: isRejoin, started: !!room.started });
     broadcastRoom(room, roomView(room));
     // 通知房主：有玩家回来/进来，需要把当前牌局状态补发过去
