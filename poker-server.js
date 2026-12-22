@@ -29,9 +29,10 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.64',
+  version: '3.65',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
+    '联机新增裁判暂停：只有裁判能暂停与恢复牌局，多人裁判共用同一开关；房间坐满可自动以裁判身份观战',
     '结算页玩家名后标注本手位置（BTN/SB/BB/UTG…）',
     '修好结算页结束后再开局时结算浮层残留的问题',
     '亮牌落后时可选盖牌或亮牌认输，5 秒不操作自动盖牌',
@@ -1296,7 +1297,8 @@ function handle(c, m) {
       }
       room.clients.set(c.id, c);
       c.room = code; c.seat = -1; c.role = 'judge'; c.name = room.judges[ji].name; c.uid = uid;
-      send(c, { t: 'joined', code, seat: -1, host: room.hostId === c.id, role: 'judge', rejoin: isRejoin, started: !!room.started });
+      send(c, { t: 'joined', code, seat: -1, host: room.hostId === c.id, role: 'judge', rejoin: isRejoin, started: !!room.started, paused: !!room.judgePaused });
+      if (room.judgePaused) send(c, { t: 'judgePause', on: true, by: '' });
       broadcastRoom(room, roomView(room));
       const hc = clients.get(room.hostId);
       if (hc) send(hc, { t: 'peerJoin', seat: -1, rejoin: isRejoin, role: 'judge' });
@@ -1468,6 +1470,12 @@ function handle(c, m) {
     }
     room.started = true;
     broadcastRoom(room, roomView(room));
+    return;
+  }
+  if (t === 'judgePause') {                   // 裁判暂停/继续：广播给全房（房主端真正执行暂停）
+    if (c.role !== 'judge') return;
+    room.judgePaused = !!m.on;
+    broadcastRoom(room, { t: 'judgePause', on: room.judgePaused, by: c.name || '裁判' });
     return;
   }
   if (t === 'chat') {
