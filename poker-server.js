@@ -29,15 +29,12 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.65',
+  version: '3.70',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '联机新增裁判暂停：只有裁判能暂停与恢复牌局，多人裁判共用同一开关；房间坐满可自动以裁判身份观战',
-    '结算页玩家名后标注本手位置（BTN/SB/BB/UTG…）',
-    '修好结算页结束后再开局时结算浮层残留的问题',
-    '亮牌落后时可选盖牌或亮牌认输，5 秒不操作自动盖牌',
-    '摊牌亮牌规则：最后下注/加注者先亮，顺时针进行；落后可盖牌或亮牌认输，电脑默认亮牌认输',
-    '桌面中央显示赢家与牌型，5 秒自动进结算或点击立刻结算','横屏与电脑端布局重做：双列牌桌、贴底下注区、宽屏居中','等待/结算提示改为卡片式，操作区不再忽大忽小','修好窄屏遮挡与弹层层级，成就提示排队展示']
+    '定级赛进行中不再显示定级分，只显示打了多少手、还剩多少手，结果留到完成定级时公布',
+    '顺手清掉首页排位卡上透露进度分的文案'
+  ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
 
@@ -870,6 +867,23 @@ function handleApi(req, res, url, query) {
         nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, boostLeft: u.boost || 0,
         boost: !!flags.boost, protect: !!flags.protect, damp: !!flags.damp,
         rush: !!flags.rush, punish: !!flags.punish, gainMult: gm, lossMult: lm
+      });
+    }
+    if (url === '/api/ladderSet') {              // 定级赛结果替换：把排位分写成定级分
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const want = Math.max(0, Math.min(3500, Math.round(Number(b.points) || 0)));
+      weekSettleUser(u);
+      const before = u.points || 0;
+      u.points = want;
+      u.boost = Math.max(0, u.boost || 0);
+      const ti = tierInfo(u.points);
+      saveDb();
+      return json(res, 200, {
+        ok: true, before, points: u.points, after: u.points,
+        tier: ti.name, tierLabel: ti.label, color: ti.color, divLabel: ti.divLabel,
+        nextLabel: ti.nextLabel, nextNeed: ti.nextNeed
       });
     }
     if (url === '/api/tasks') {                 // 每日任务进度
