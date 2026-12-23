@@ -29,11 +29,11 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.70',
+  version: '3.77',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '定级赛进行中不再显示定级分，只显示打了多少手、还剩多少手，结果留到完成定级时公布',
-    '顺手清掉首页排位卡上透露进度分的文案'
+    '今日更新：个人信息栏进阶数据修好，并改成跟账号累计',
+    '今日更新：电脑读人、下注区、结算页、段位计分一并优化'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -225,6 +225,20 @@ function normUser(u) {
   u.actBet = u.actBet || 0;         // 累计加注/下注次数（bet/raise/allin）
   u.showdown = u.showdown || 0;     // 累计摊牌次数
   u.showdownWon = u.showdownWon || 0; // 累计摊牌赢下次数
+  /* v3.77 打法频率（跨设备/清缓存也在）：入池、翻前加注、3-Bet、C-Bet、弃给 C-Bet、翻后激进度、EV 损失、位置入池 */
+  u.vpipN = u.vpipN || 0;
+  u.pfrN = u.pfrN || 0;
+  u.tbMake = u.tbMake || 0;
+  u.tbOpp = u.tbOpp || 0;
+  u.cbMake = u.cbMake || 0;
+  u.cbOpp = u.cbOpp || 0;
+  u.fcFold = u.fcFold || 0;
+  u.fcOpp = u.fcOpp || 0;
+  u.aggrBet = u.aggrBet || 0;
+  u.aggrCall = u.aggrCall || 0;
+  u.lossBB = u.lossBB || 0;
+  u.freqN = u.freqN || 0;           // 有打法细项样本的手数（老数据没有细项，用来区分「0%」和「暂无数据」）
+  u.posVpip = (u.posVpip && typeof u.posVpip === 'object') ? u.posVpip : {};
   u.points = typeof u.points === 'number' ? u.points : 1000;
   u.chips = typeof u.chips === 'number' ? u.chips : CHIP_START;
   u.table = typeof u.table === 'number' ? u.table : 0;   // 已经带到牌桌上的积分（离桌/刷新时自动退回）
@@ -263,6 +277,9 @@ function publicUser(k, u) {
     user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
     actCall: u.actCall, actFold: u.actFold, actBet: u.actBet, showdown: u.showdown, showdownWon: u.showdownWon,
+    vpipN: u.vpipN, pfrN: u.pfrN, tbMake: u.tbMake, tbOpp: u.tbOpp,
+    cbMake: u.cbMake, cbOpp: u.cbOpp, fcFold: u.fcFold, fcOpp: u.fcOpp,
+    aggrBet: u.aggrBet, aggrCall: u.aggrCall, lossBB: u.lossBB, freqN: u.freqN, posVpip: u.posVpip,
     lossSum: u.lossSum, avgLoss: u.decisions ? Math.round(u.lossSum / u.decisions * 10) / 10 : 0,
     points: u.points, tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, div: ti.div, divLabel: ti.divLabel,
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
@@ -841,6 +858,22 @@ function handleApi(req, res, url, query) {
       const raw = Math.max(-200, Math.min(200, Math.round(Number(b.delta) || 0)));
       u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
       u.actCall += actCall; u.actFold += actFold; u.actBet += actBet; u.showdown += showdown; u.showdownWon += showdownWon;
+      /* 打法频率：逐手累加，前端只发这一步的增量 */
+      const num = (v, cap) => Math.max(0, Math.min(cap || 200, Number(v) || 0));
+      if (b.vpip != null) u.freqN += hands || 1;
+      u.vpipN += num(b.vpip, 1);
+      u.pfrN += num(b.pfr, 1);
+      u.tbMake += num(b.tbMake, 1); u.tbOpp += num(b.tbOpp, 1);
+      u.cbMake += num(b.cbMake, 1); u.cbOpp += num(b.cbOpp, 1);
+      u.fcFold += num(b.fcFold, 1); u.fcOpp += num(b.fcOpp, 1);
+      u.aggrBet += num(b.aggrBet, 20); u.aggrCall += num(b.aggrCall, 20);
+      u.lossBB += Math.max(0, Math.min(2000, Number(b.lossBB) || 0));
+      const pn = String(b.pos || '').slice(0, 6).toUpperCase();
+      if (/^(EP|MP|CO|BTN|SB|BB)$/.test(pn) && (b.vpip != null)) {
+        u.posVpip = u.posVpip || {};
+        const cell = u.posVpip[pn] || [0, 0];
+        u.posVpip[pn] = [cell[0] + num(b.vpip, 1), cell[1] + 1];
+      }
       // 每日任务计数：手数 / 获胜手 / 摊牌牌型
       const dbk = dayBucket(u);
       dbk.hands = (dbk.hands || 0) + hands;
@@ -863,6 +896,13 @@ function handleApi(req, res, url, query) {
       saveDb();
       return json(res, 200, {
         ok: true, delta: d, raw, before, after: u.points, points: u.points, hands: u.hands,
+        stat: {
+          hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
+          actCall: u.actCall, actFold: u.actFold, actBet: u.actBet, showdown: u.showdown, showdownWon: u.showdownWon,
+          vpipN: u.vpipN, pfrN: u.pfrN, tbMake: u.tbMake, tbOpp: u.tbOpp,
+          cbMake: u.cbMake, cbOpp: u.cbOpp, fcFold: u.fcFold, fcOpp: u.fcOpp,
+          aggrBet: u.aggrBet, aggrCall: u.aggrCall, lossBB: u.lossBB, freqN: u.freqN, posVpip: u.posVpip
+        },
         tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, color: ti.color, div: ti.div, divLabel: ti.divLabel,
         nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, boostLeft: u.boost || 0,
         boost: !!flags.boost, protect: !!flags.protect, damp: !!flags.damp,
