@@ -29,11 +29,11 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.77',
+  version: '3.79',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '今日更新：个人信息栏进阶数据修好，并改成跟账号累计',
-    '今日更新：电脑读人、下注区、结算页、段位计分一并优化'
+    '今日更新：个人信息栏改版，先看画像与建议，数据一点展开',
+    '今日更新：横屏结算铺满整屏，进阶指标跟账号累计'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -417,6 +417,32 @@ function sha(str) { return crypto.createHash('sha256').update(String(str)).diges
 function pwHash(pw, salt) { return sha(salt + ':' + pw); }
 function newSalt() { return crypto.randomBytes(8).toString('hex'); }
 
+/* ---------- 密码找回：仅管理员可查看，落库为 AES-256-GCM 密文 ----------
+   密钥优先取环境变量 PK_PW_SECRET，否则用库里持久化的 db.secret（重启不变）。
+   老账号在成功登录时自动补写密文，所以只要玩家登录过一次就能看到。 */
+function pwKey() {
+  if (process.env.PK_PW_SECRET) return crypto.createHash('sha256').update(String(process.env.PK_PW_SECRET)).digest();
+  if (!db.secret) { db.secret = crypto.randomBytes(32).toString('hex'); saveDb(); }
+  return Buffer.from(String(db.secret).slice(0, 64), 'hex');
+}
+function pwSeal(pw) {
+  try {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', pwKey(), iv);
+    const ct = Buffer.concat([c.update(String(pw), 'utf8'), c.final()]);
+    return 'v1:' + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+  } catch (e) { return ''; }
+}
+function pwOpen(enc) {
+  try {
+    if (!enc || String(enc).slice(0, 3) !== 'v1:') return '';
+    const buf = Buffer.from(String(enc).slice(3), 'base64');
+    const d = crypto.createDecipheriv('aes-256-gcm', pwKey(), buf.slice(0, 12));
+    d.setAuthTag(buf.slice(12, 28));
+    return Buffer.concat([d.update(buf.slice(28)), d.final()]).toString('utf8');
+  } catch (e) { return ''; }
+}
+
 function saveDb() {
   kvSave();
   // 兼容开关：PK_SYNC_SAVE=1 时退回旧的同步写盘（仅用于压测对比，不推荐）
@@ -473,7 +499,7 @@ async function loadDb() {
   if (!db.gifts) db.gifts = {};
   if (!db.users.admin) {
     const salt = newSalt();
-    db.users.admin = { nick: 'admin', role: 'admin', salt, pw: pwHash('Lwq30885', salt), created: Date.now(), lastLogin: 0 };
+    db.users.admin = { nick: 'admin', role: 'admin', salt, pw: pwHash('Lwq30885', salt), pwEnc: pwSeal('Lwq30885'), created: Date.now(), lastLogin: 0 };
     saveDb();
     console.log('[db] 已创建管理员账号 admin / Lwq30885（请登录后尽快改密码）');
   }
@@ -558,7 +584,7 @@ function handleApi(req, res, url, query) {
       if (st === 'used') return json(res, 200, { ok: false, err: '邀请码已被使用过，只能用一次' });
       const salt = newSalt();
       db.users[user] = {
-        nick, role: 'player', salt, pw: pwHash(pass, salt), created: now, lastLogin: 0, invite: code,
+        nick, role: 'player', salt, pw: pwHash(pass, salt), pwEnc: pwSeal(pass), created: now, lastLogin: 0, invite: code,
         avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
         actCall: 0, actFold: 0, actBet: 0, showdown: 0, showdownWon: 0, points: 1000,
         weekKey: weekKeyOf(now), boost: WEEK_BOOST_HANDS
@@ -586,6 +612,7 @@ function handleApi(req, res, url, query) {
       sessions.set(token, { user, at: now, hb: now, token });
       u.lastLogin = now;
       u.lastSeen = now;
+      if (!u.pwEnc) u.pwEnc = pwSeal(pass);   // 老账号首次登录后即可被管理员查看
       saveDb();
       return json(res, 200, { ok: true, token, user, nick: u.nick || user, role: u.role || 'player' });
     }
@@ -615,7 +642,7 @@ function handleApi(req, res, url, query) {
       if (u.pw !== pwHash(oldPass, u.salt)) return json(res, 200, { ok: false, err: '当前密码不正确' });
       if (newPass.length < 8 || newPass.length > 20) return json(res, 200, { ok: false, err: '新密码要 8–20 位' });
       if (!/[A-Za-z]/.test(newPass) || !/[0-9]/.test(newPass)) return json(res, 200, { ok: false, err: '新密码必须同时包含字母和数字' });
-      u.salt = newSalt(); u.pw = pwHash(newPass, u.salt);
+      u.salt = newSalt(); u.pw = pwHash(newPass, u.salt); u.pwEnc = pwSeal(newPass);
       saveDb();
       return json(res, 200, { ok: true });
     }
@@ -634,9 +661,21 @@ function handleApi(req, res, url, query) {
         pub.lastSeen = u.lastSeen || u.lastLogin || 0;
         pub.invite = u.invite || '';
         pub.devices = sessionsOf(k).filter(x => sessOnline(x)).length;
+        pub.hasPw = !!u.pwEnc;
         return pub;
       }).sort((a, b2) => (b2.lastLogin || b2.created) - (a.lastLogin || a.created));
       return json(res, 200, { ok: true, list, online: list.filter(x => x.online).length });
+    }
+
+    if (url === '/api/admin/revealPw') {        // 管理员查看单个玩家密码（按需解密，不进列表）
+      const adm = adminByToken(t);
+      if (!adm) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const target = String(b.user || '').trim();
+      const u = db.users[target];
+      if (!u) return json(res, 200, { ok: false, err: '找不到该玩家' });
+      const pw = pwOpen(u.pwEnc);
+      if (!pw) return json(res, 200, { ok: false, err: '该账号还没有可查看的密码记录，让本人重新登录一次即可' });
+      return json(res, 200, { ok: true, user: target, nick: u.nick || target, pw });
     }
 
     if (url === '/api/admin/chips') {            // 管理员给指定玩家增减积分，实时写入账户
@@ -1013,8 +1052,10 @@ function handleApi(req, res, url, query) {
       if (!target) return json(res, 200, { ok: false, err: '收礼玩家不存在（礼物只能送给登录玩家）' });
       if (target.user && target.user.toLowerCase() === s.user.toLowerCase()) return json(res, 200, { ok: false, err: '不能送给自己' });
       const me = normUser(db.users[s.user]);
+      // 数量：一次可以送 1/10/100 个，总价与总人气按份数算
+      const qty = Math.max(1, Math.min(100, Math.round(Number(b.qty) || 1)));
       // 优先扣账户积分，账户不够再扣桌上积分（桌上剩余为带入后未结算部分）
-      const cost = g.cost;
+      const cost = g.cost * qty;
       let fromTable = 0;
       if ((me.chips || 0) >= cost) me.chips -= cost;
       else {
@@ -1025,12 +1066,14 @@ function handleApi(req, res, url, query) {
       const tu = normUser(target);
       const day = dayKeyOf(Date.now());
       if (tu.popDay !== day) { tu.popDay = day; tu.popToday = 0; }
-      tu.pop = (tu.pop || 0) + g.pop;
-      tu.popToday = (tu.popToday || 0) + g.pop;
-      tu.popWeek = (tu.popWeek || 0) + g.pop;
-      pushNote(tu, `${me.nick || s.user} 送了你 ${g.icon}${g.name}，人气 +${g.pop}`);
+      const totalPop = g.pop * qty;
+      tu.pop = (tu.pop || 0) + totalPop;
+      tu.popToday = (tu.popToday || 0) + totalPop;
+      tu.popWeek = (tu.popWeek || 0) + totalPop;
+      pushNote(tu, `${me.nick || s.user} 送了你 ${g.icon}${g.name}${qty > 1 ? ' ×' + qty : ''}，人气 +${totalPop}`);
       saveDb();
-      return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, pop: tu.pop, popToday: tu.popToday, popWeek: tu.popWeek });
+      return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, qty: qty,
+        pop: tu.pop, popToday: tu.popToday, popWeek: tu.popWeek });
     }
     if (url === '/api/buyin') {                 // 带入牌桌：账户积分 → 桌上积分
       const s = validSession(t);
