@@ -334,6 +334,30 @@ function dayBucket(u) {
   if (!u.day.types) u.day.types = {};
   return u.day;
 }
+/* ---------------- 连续登录领积分 ----------------
+   7 天一个循环：300/600/1000/1500/2200/3000/5000；第 2 轮起每轮 +20%（封顶 1.6 倍），
+   断一天回到第 1 天。奖励只进账户积分，不影响排位分。 */
+const STREAK_BASE = [300, 600, 1000, 1500, 2200, 3000, 5000];
+function prevDayKey(dayKey) {
+  const t = Date.parse(dayKey + 'T00:00:00Z');
+  return new Date(t - 86400000).toISOString().slice(0, 10);
+}
+function streakState(u) {
+  const k = dayKeyOf(Date.now());
+  if (!u.streak || typeof u.streak !== 'object') u.streak = { last: '', n: 0, claimDay: '' };
+  const st = u.streak;
+  if (st.last !== k) {
+    if (st.last === prevDayKey(k)) st.n = (st.n || 0) + 1;
+    else st.n = 1;
+    st.last = k;
+  }
+  if (!st.n || st.n < 1) st.n = 1;
+  const idx = ((st.n - 1) % 7);
+  const round = Math.floor((st.n - 1) / 7);
+  const mult = 1 + Math.min(0.6, round * 0.2);
+  const reward = Math.round(STREAK_BASE[idx] * mult / 50) * 50;
+  return { n: st.n, day: idx + 1, round: round + 1, reward, claimed: st.claimDay === k, chips: u.chips || 0 };
+}
 function taskProgress(u, def) {
   const d = dayBucket(u);
   if (def.kind === 'hands') return d.hands || 0;
@@ -994,6 +1018,24 @@ function handleApi(req, res, url, query) {
       const d = dayBucket(u);
       saveDb();
       return json(res, 200, { ok: true, day: d.k, chips: u.chips || 0, tasks: taskList(u) });
+    }
+    if (url === '/api/streak') {                 // 连续登录状态
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      saveDb();
+      return json(res, 200, Object.assign({ ok: true }, streakState(u)));
+    }
+    if (url === '/api/streakClaim') {            // 领连续登录奖励（每天一次）
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const st = streakState(u);
+      if (st.claimed) return json(res, 200, { ok: false, err: '今天已经领过了', streak: st });
+      u.streak.claimDay = dayKeyOf(Date.now());
+      u.chips = (u.chips || 0) + st.reward;
+      saveDb();
+      return json(res, 200, { ok: true, got: st.reward, chips: u.chips, streak: streakState(u) });
     }
     if (url === '/api/taskClaim') {             // 领取每日任务奖励（每天每个任务一次）
       const s = validSession(t);
