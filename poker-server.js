@@ -1069,6 +1069,19 @@ function handleApi(req, res, url, query) {
       const g = GIFTS[String(b.gift || '')];
       if (!g) return json(res, 200, { ok: false, err: '没有这个礼物' });
       const to = String(b.to || '').trim();
+      /* 打赏荷官：同价扣自己的账户积分，但没有收礼人、不涨任何人气 */
+      if (to === '__DEALER__' || b.dealer === true) {
+        const me = normUser(db.users[s.user]);
+        const qty = Math.max(1, Math.min(100, Math.round(Number(b.qty) || 1)));
+        const cost = g.cost * qty;
+        if ((me.chips || 0) < cost) {
+          return json(res, 200, { ok: false, err: `积分不足（账户剩 ${me.chips || 0}）` });
+        }
+        me.chips = (me.chips || 0) - cost;
+        me.tips = (me.tips || 0) + cost;
+        saveDb();
+        return json(res, 200, { ok: true, dealer: true, chips: me.chips, qty: qty, cost: cost });
+      }
       let target = db.users[to];
       if (!target) target = Object.values(db.users).find(u => u.nick && String(u.nick).toLowerCase() === to.toLowerCase()) || null;
       if (!target) return json(res, 200, { ok: false, err: '收礼玩家不存在（礼物只能送给登录玩家）' });
@@ -1229,7 +1242,8 @@ function sanitizeCfg(dc) {
     rebuyBelow: Math.max(0, Math.round(num(dc.rebuyBelow, 300))),
     squidPriceBB: Math.max(1, Math.min(5, Math.round(num(dc.squidPriceBB, 2)))),
     squidProgressive: !!dc.squidProgressive,
-    think: Math.max(0, Math.min(120, Math.round(num(dc.think, 20))))
+    think: Math.max(0, Math.min(120, Math.round(num(dc.think, 20)))),
+    dealSkip: !!dc.dealSkip          // 房主选「跳过发牌动画」时，全房都不播（纯表现层，不影响牌局）
   };
 }
 
