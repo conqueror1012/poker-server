@@ -678,6 +678,28 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, user: target, nick: u.nick || target, pw });
     }
 
+    if (url === '/api/admin/resetPw') {         // 老账号没有可逆密码时的兜底：管理员重置成一个新密码并直接显示
+      const adm = adminByToken(t);
+      if (!adm) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const target = String(b.user || '').trim();
+      const u = db.users[target];
+      if (!u) return json(res, 200, { ok: false, err: '找不到该玩家' });
+      let np = String(b.pw || '').trim();
+      if (!np) {
+        const L = 'abcdefghijkmnpqrstuvwxyz', D = '23456789';
+        const rnd = n => crypto.randomBytes(n);
+        let a = '', d = '';
+        for (const c of rnd(2)) a += L[c % L.length];
+        for (const c of rnd(6)) d += D[c % D.length];
+        np = 'Pk' + d + a;                       // 形如 Pk482913qx，好念也好抄
+      }
+      if (np.length < 8 || np.length > 20) return json(res, 200, { ok: false, err: '新密码要 8–20 位' });
+      if (!/[A-Za-z]/.test(np) || !/[0-9]/.test(np)) return json(res, 200, { ok: false, err: '新密码必须同时包含字母和数字' });
+      u.salt = newSalt(); u.pw = pwHash(np, u.salt); u.pwEnc = pwSeal(np);
+      saveDb();
+      return json(res, 200, { ok: true, user: target, nick: u.nick || target, pw: np });
+    }
+
     if (url === '/api/admin/chips') {            // 管理员给指定玩家增减积分，实时写入账户
       if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
       const target = String(b.user || '').trim();
