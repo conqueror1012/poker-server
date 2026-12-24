@@ -29,11 +29,12 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '3.79',
+  version: '4.09',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '今日更新：个人信息栏改版，先看画像与建议，数据一点展开',
-    '今日更新：横屏结算铺满整屏，进阶指标跟账号累计'
+    '牌桌新增 2D 立绘，注册可选性别，设置里随时改形象',
+    '牌桌、榜单与大厅都标了性别，老账号默认男生',
+    '切牌只需一人确认：面板即时收起，并显示谁在切'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -214,6 +215,9 @@ function weekSettleUser(u, nowMs) {
 function normUser(u) {
   if (!u) return;
   u.avatar = u.avatar || '😀';
+  // 性别 / 2D 立绘：老账号一律按男生处理
+  if (u.gender !== 'f') u.gender = u.gender === 'f' ? 'f' : 'm';
+  if (u.pic !== 'f' && u.pic !== 'm') u.pic = u.gender;
   u.region = u.region || '其他';
   u.playMs = u.playMs || 0;
   u.hands = u.hands || 0;
@@ -274,7 +278,7 @@ function publicUser(k, u) {
   weekSettleUser(u);
   const ti = tierInfo(u.points);
   return {
-    user: k, nick: u.nick || k, avatar: u.avatar, region: u.region,
+    user: k, nick: u.nick || k, avatar: u.avatar, region: u.region, gender: u.gender || 'm', pic: u.pic || u.gender || 'm',
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
     actCall: u.actCall, actFold: u.actFold, actBet: u.actBet, showdown: u.showdown, showdownWon: u.showdownWon,
     vpipN: u.vpipN, pfrN: u.pfrN, tbMake: u.tbMake, tbOpp: u.tbOpp,
@@ -569,7 +573,7 @@ function json(res, code, obj) {
 }
 function readBody(req, cb) {
   let buf = '';
-  req.on('data', d => { buf += d; if (buf.length > 8192) req.destroy(); });
+  req.on('data', d => { buf += d; if (buf.length > 65536) req.destroy(); });
   req.on('end', () => { try { cb(JSON.parse(buf || '{}')); } catch (e) { cb({}); } });
 }
 function adminByToken(t) {
@@ -578,6 +582,54 @@ function adminByToken(t) {
   const u = db.users[s.user];
   if (!u || u.role !== 'admin') return null;
   return u;
+}
+
+/* ---------------- 玩家端报错日志（登录后自动上报，管理员后台可看） ---------------- */
+const ERRLOG_RATE = new Map();          // user -> { n, at }
+function errlogDir() { return path.join(DATA_DIR, 'errlogs'); }
+function errlogDay(ts) {
+  const d = new Date(ts + 8 * 3600 * 1000);   // 统一按北京时间分天
+  return d.toISOString().slice(0, 10);
+}
+function errlogAppend(rec) {
+  try {
+    const dir = errlogDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, errlogDay(rec.ts) + '.jsonl'), JSON.stringify(rec) + '\n', 'utf8');
+    return true;
+  } catch (e) { return false; }
+}
+function errlogRead(days) {
+  const out = [];
+  try {
+    const dir = errlogDir();
+    if (!fs.existsSync(dir)) return out;
+    const files = fs.readdirSync(dir).filter(f => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort().slice(-Math.max(1, Math.min(30, days || 7)));
+    files.forEach(f => {
+      const raw = fs.readFileSync(path.join(dir, f), 'utf8');
+      raw.split('\n').forEach(line => {
+        if (!line.trim()) return;
+        try { out.push(JSON.parse(line)); } catch (e) {}
+      });
+    });
+  } catch (e) {}
+  return out;
+}
+function errlogGroups(days) {
+  const rows = errlogRead(days);
+  const map = new Map();
+  rows.forEach(r => {
+    const msg = String(r.msg || '').slice(0, 300);
+    const key = (r.kind || 'js') + '|' + msg.replace(/\d+/g, '#').slice(0, 120);
+    let g = map.get(key);
+    if (!g) { g = { key, kind: r.kind || 'js', msg, count: 0, users: [], first: r.ts, last: r.ts, vers: [], sample: String(r.stk || r.ctx || '').slice(0, 400) }; map.set(key, g); }
+    g.count += 1;
+    if (r.user && !g.users.includes(r.user)) g.users.push(r.user);
+    if (r.ts < g.first) g.first = r.ts;
+    if (r.ts > g.last) { g.last = r.ts; if (r.stk) g.sample = String(r.stk).slice(0, 400); }
+    if (r.v && !g.vers.includes(r.v)) g.vers.push(r.v);
+  });
+  return [...map.values()].sort((a, b) => b.last - a.last);
 }
 
 function handleApi(req, res, url, query) {
@@ -595,6 +647,8 @@ function handleApi(req, res, url, query) {
       const code = String(b.code || '').trim().toUpperCase();
       const avatar = String(b.avatar || '😀').slice(0, 8);
       const region = String(b.region || '其他').slice(0, 16);
+      const gender = b.gender === 'f' ? 'f' : 'm';
+      const pic = b.pic === 'f' || b.pic === 'm' ? b.pic : gender;
       if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '昵称要 2–12 个字符' });
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '昵称只能用中文、字母、数字、下划线' });
       if (pass.length < 8 || pass.length > 20) return json(res, 200, { ok: false, err: '密码要 8–20 位' });
@@ -609,7 +663,7 @@ function handleApi(req, res, url, query) {
       const salt = newSalt();
       db.users[user] = {
         nick, role: 'player', salt, pw: pwHash(pass, salt), pwEnc: pwSeal(pass), created: now, lastLogin: 0, invite: code,
-        avatar, region, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
+        avatar, region, gender, pic, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
         actCall: 0, actFold: 0, actBet: 0, showdown: 0, showdownWon: 0, points: 1000,
         weekKey: weekKeyOf(now), boost: WEEK_BOOST_HANDS
       };
@@ -647,8 +701,8 @@ function handleApi(req, res, url, query) {
       const u = normUser(db.users[s.user]);
       if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); u.lastSeen = now; }
       s.hb = now;
-      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region,
-        points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
+      return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region, gender: u.gender || 'm', pic: u.pic || u.gender || 'm',
+        points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, tips: u.tips || 0, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
     }
 
     if (url === '/api/logout') {
@@ -669,6 +723,22 @@ function handleApi(req, res, url, query) {
       u.salt = newSalt(); u.pw = pwHash(newPass, u.salt); u.pwEnc = pwSeal(newPass);
       saveDb();
       return json(res, 200, { ok: true });
+    }
+
+    if (url === '/api/profile') {                 // 修改性别与 2D 立绘
+      const s3 = validSession(t);
+      if (!s3) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s3.user]);
+      let touched = false;
+      if (b.gender === 'm' || b.gender === 'f') { u.gender = b.gender; touched = true; }
+      if (b.pic === 'm' || b.pic === 'f') { u.pic = b.pic; touched = true; }
+      if (!touched) return json(res, 200, { ok: false, err: '没有要修改的内容' });
+      if (b.gender === 'm' || b.gender === 'f') {
+        // 只改性别、没单独指定立绘时，立绘跟着性别走
+        if (b.pic !== 'm' && b.pic !== 'f' && u.pic !== u.gender) u.pic = u.gender;
+      }
+      saveDb();
+      return json(res, 200, { ok: true, gender: u.gender, pic: u.pic });
     }
 
     if (url === '/api/admin/players') {
@@ -736,6 +806,47 @@ function handleApi(req, res, url, query) {
       u.chips = Math.max(0, (u.chips || 0) + amount);
       saveDb();
       return json(res, 200, { ok: true, user: target, nick: u.nick || target, amount, chips: u.chips, table: u.table || 0 });
+    }
+
+    if (url === '/api/errlog') {                    // 玩家端异常上报（自动、轻量、限流）
+      const s2 = validSession(t);
+      if (!s2) return json(res, 200, { ok: false, err: '会话已失效' });
+      const user = s2.user;
+      const now2 = Date.now();
+      let r = ERRLOG_RATE.get(user);
+      if (!r || now2 - r.at > 3600 * 1000) { r = { n: 0, at: now2 }; ERRLOG_RATE.set(user, r); }
+      if (r.n >= 40) return json(res, 200, { ok: true, got: 0, throttled: true });
+      const items = Array.isArray(b.items) ? b.items.slice(0, 8) : [];
+      let got = 0;
+      items.forEach(it => {
+        const msg = String((it && it.msg) || '').slice(0, 300);
+        if (!msg) return;
+        errlogAppend({
+          ts: now2, user, nick: String(s2.nick || user).slice(0, 20),
+          v: String(b.v || '').slice(0, 16), kind: String(it.kind || 'js').slice(0, 12),
+          msg, stk: String(it.stk || '').slice(0, 1200), ctx: String(it.ctx || '').slice(0, 600),
+          vw: String(b.vw || '').slice(0, 24), ua: String(b.ua || '').slice(0, 120)
+        });
+        got += 1;
+      });
+      r.n += 1;
+      return json(res, 200, { ok: true, got });
+    }
+
+    if (url === '/api/admin/errlogs') {            // 管理员：按错误归类查看
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      const days = Math.max(1, Math.min(30, Math.round(Number(b.days) || 7)));
+      const groups = errlogGroups(days);
+      return json(res, 200, { ok: true, days, total: groups.reduce((n, g) => n + g.count, 0), groups: groups.slice(0, 200) });
+    }
+
+    if (url === '/api/admin/errlogsClear') {       // 管理员：清掉已处理的日志
+      if (!adminByToken(t)) return json(res, 200, { ok: false, err: '需要管理员登录' });
+      try {
+        const dir = errlogDir();
+        if (fs.existsSync(dir)) fs.readdirSync(dir).filter(f => /\.jsonl$/.test(f)).forEach(f => fs.unlinkSync(path.join(dir, f)));
+        return json(res, 200, { ok: true });
+      } catch (e) { return json(res, 200, { ok: false, err: '清理失败' }); }
     }
 
     if (url === '/api/admin/chipsBatch') {      // 管理员批量给勾选玩家增减积分
@@ -1122,7 +1233,7 @@ function handleApi(req, res, url, query) {
         me.chips = (me.chips || 0) - cost;
         me.tips = (me.tips || 0) + cost;
         saveDb();
-        return json(res, 200, { ok: true, dealer: true, chips: me.chips, qty: qty, cost: cost });
+        return json(res, 200, { ok: true, dealer: true, chips: me.chips, qty: qty, cost: cost, tips: me.tips || 0 });
       }
       let target = db.users[to];
       if (!target) target = Object.values(db.users).find(u => u.nick && String(u.nick).toLowerCase() === to.toLowerCase()) || null;
@@ -1327,6 +1438,8 @@ function roomView(room) {
       const ti = u ? tierInfo(u.points || 0) : null;
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId, online,
         acct: u ? u.user : null,
+        gender: u ? (u.gender || 'm') : 'm',
+        pic: u ? (u.pic || u.gender || 'm') : 'm',
         chips: u ? (u.chips || 0) : null,
         points: u ? (u.points || 0) : null,
         tier: t ? t.name : null, color: t ? t.color : null,
@@ -1698,6 +1811,24 @@ function handle(c, m) {
     }
     return;
   }
+  if (t === 'cut') {            // 切牌请求：先让其他人收起面板，再交给房主裁决（谁最早点谁切，同刻按小盲顺序）
+    const whoName = String(m.name || c.name || '有人');
+    broadcastRoom(room, { t: 'pre', stage: 'cutting', pending: 1, seat: c.seat, name: whoName }, c.id);
+    const host = clients.get(room.hostId);
+    if (host) send(host, { t: 'cut', seat: c.seat, ts: Number(m.ts) || Date.now(), name: c.name });
+    return;
+  }
+  if (t === 'pre') {            // 洗牌 / 切牌阶段：只认房主广播，转发给其他人跟画面
+    if (!isHost) return;
+    const leftN = Number(m.left), secsN = Number(m.secs);
+    broadcastRoom(room, {
+      t: 'pre', stage: String(m.stage || ''),
+      left: Number.isFinite(leftN) && m.left !== null && m.left !== undefined ? leftN : null,
+      secs: Number.isFinite(secsN) && m.secs !== null && m.secs !== undefined ? secsN : null,
+      name: String(m.name || '')
+    }, c.id);
+    return;
+  }
   if (t === 'action') {         // 客户端行动：转给房主
     const host = clients.get(room.hostId);
     if (host) send(host, { t: 'action', seat: c.seat, action: m.action });
@@ -1772,6 +1903,16 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('  端口: ' + PORT);
   ips.forEach(ip => console.log('  同一 WiFi 访问: http://' + ip + ':' + PORT));
   console.log('  本机访问: http://127.0.0.1:' + PORT);
+  console.log('  玩家报错日志: ' + errlogDir());
+  /* 系统定时体检：每 6 小时把玩家报错归类打到日志里，打包前照这份清单统一修 */
+  setInterval(() => {
+    try {
+      const gs = errlogGroups(1);
+      if (!gs.length) return;
+      console.log('[errlog] 近 24 小时 ' + gs.reduce((n, g) => n + g.count, 0) + ' 条，' + gs.length + ' 类：');
+      gs.slice(0, 5).forEach((g, i) => console.log('  ' + (i + 1) + '. [' + g.kind + '] x' + g.count + ' ' + g.msg.slice(0, 90)));
+    } catch (e) {}
+  }, 6 * 3600 * 1000).unref();
 });
 
 /* 退出/被杀时兜底落盘，避免账号与积分丢失 */
