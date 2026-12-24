@@ -29,12 +29,13 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.09',
+  version: '4.15',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '牌桌新增 2D 立绘，注册可选性别，设置里随时改形象',
-    '牌桌、榜单与大厅都标了性别，老账号默认男生',
-    '切牌只需一人确认：面板即时收起，并显示谁在切'
+    '语言切换改成一格三选，简 / 繁 / EN 直接点，选中高亮',
+    '英文界面补齐结算页与个人画像，不再中英夹杂或自己来回切',
+    '打赏荷官的弹幕更醒目，联机房里其他人也能看到并听到荷官道谢',
+    '上一场报告卡离开主页即收起；测试账号的引导常驻'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -1791,7 +1792,13 @@ function handle(c, m) {
       });
     }
     const toName = (toSeat >= 0 && room.seats[toSeat] && room.seats[toSeat].name) || '';
-    broadcastRoom(room, { t: 'gift', name: c.name, to: toWho, toSeat, toName, icon: String(m.icon || ''), gname: String(m.gname || ''), pop: Number(m.pop) || 0 }, c.id);
+    /* v4.15：打赏荷官（to=__DEALER__）时把荷官名/档位/数量一起转发，同房其他人才能听到同一位荷官的致谢 */
+    const dealer = String(m.dealer || '').slice(0, 12);
+    const extra = (toWho === '__DEALER__' || dealer) ? {
+      dealer, qty: Math.max(1, Math.min(100, Number(m.qty) || 1)), tier: Math.max(1, Math.min(4, Number(m.tier) || 1))
+    } : {};
+    broadcastRoom(room, Object.assign({ t: 'gift', name: c.name, to: toWho, toSeat, toName,
+      icon: String(m.icon || '').slice(0, 8), gname: String(m.gname || '').slice(0, 16), pop: Number(m.pop) || 0 }, extra), c.id);
     return;
   }
   if (t === 'state' || t === 'turn' || t === 'handEnd' || t === 'gameOver') {
