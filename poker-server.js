@@ -29,14 +29,11 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.30',
+  version: '4.37',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '荷官阵容扩到 20 位：新来 10 位高级荷官，各有立绘、脾气和来历',
-    '高级荷官是单独录的真人声音，进场一句、致谢八句，每位都不一样',
-    '打赏谢语从四档扩成八档，送得越重，荷官说的话越不一样',
-    '商城荷官页点开就能看大立绘、听一句开场，再决定用谁',
-    '高级荷官另外定价，越靠后的越贵；不选照样是每局随机'
+    '联机房每手结算时，荷官那句鼓励改成按你自己的输赢说，不再跟着房主走',
+    '音色、我的音色、亲密度和联机发言同步都还在'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -117,15 +114,37 @@ const SHOP_ITEMS = [
   { id: 'dl-jibei', slot: 'dealer', tier: 'premium', name: '荷官 纪北', price: 280000, dealer: '纪北', desc: '29 岁 · 女 · 冷艳' },
   { id: 'dl-chengduo', slot: 'dealer', tier: 'premium', name: '荷官 程铎', price: 320000, dealer: '程铎', desc: '40 岁 · 男 · 老江湖' },
   /* --- 个人形象：经典男女免费，正装 / 礼服收费 --- */
-  { id: 'st-m', slot: 'style', name: '经典男立绘', price: 0, pic: 'm', desc: '默认男生半身立绘' },
-  { id: 'st-f', slot: 'style', name: '经典女立绘', price: 0, pic: 'f', desc: '默认女生半身立绘' },
-  { id: 'st-m2', slot: 'style', name: '正装男立绘', price: 14000, pic: 'm2', desc: '深色西装 · 上桌更正式' },
-  { id: 'st-f2', slot: 'style', name: '礼服女立绘', price: 18000, pic: 'f2', desc: '晚礼服 · 灯光下最显眼' },
+  { id: 'st-m', slot: 'style', name: '默认男士形象', price: 0, pic: 'm', desc: '免费 · 白衬衫配墨绿马甲，新手默认' },
+  { id: 'st-f', slot: 'style', name: '默认女士形象', price: 0, pic: 'f', desc: '免费 · 白衬衫配藏青马甲，新手默认' },
+  { id: 'st-m2', slot: 'style', hidden: 1, name: '正装男士', price: 14000, pic: 'm2', desc: '老版形象 · 深色西装，已买的继续可用' },
+  { id: 'st-f2', slot: 'style', hidden: 1, name: '礼服女士', price: 18000, pic: 'f2', desc: '老版形象 · 晚礼服，已买的继续可用' },
+  /* --- 牌桌形象（v4.33）：5 男 5 女，各自带一枚圆形小头像，头像与形象同一个人 --- */
+  { id: 'st-pm1', slot: 'style', name: '霸总高玩', price: 26000, pic: 'pm1', desc: '男 · 马甲西裤配扑克牌，桌上最稳的那位' },
+  { id: 'st-pm2', slot: 'style', name: '街头潮酷', price: 18000, pic: 'pm2', desc: '男 · 连帽卫衣配破洞牛仔，随手抛筹码' },
+  { id: 'st-pm3', slot: 'style', name: '新中式雀神', price: 32000, pic: 'pm3', desc: '男 · 墨绿盘扣立领，一手里捏着翡翠筹码' },
+  { id: 'st-pm4', slot: 'style', name: '雅痞老手', price: 24000, pic: 'pm4', desc: '男 · 宽松西装不系领带，老练又松弛' },
+  { id: 'st-pm5', slot: 'style', name: '元气锦鲤', price: 16000, pic: 'pm5', desc: '男 · 红白棒球服，笑起来像刚摸到好牌' },
+  { id: 'st-pf1', slot: 'style', name: '千金高玩', price: 26000, pic: 'pf1', desc: '女 · 酒红西装套裙，牌拿得比谁都稳' },
+  { id: 'st-pf2', slot: 'style', name: '旗袍雀后', price: 32000, pic: 'pf2', desc: '女 · 墨绿金绣旗袍，慢条斯理收池' },
+  { id: 'st-pf3', slot: 'style', name: '酷飒潮女', price: 18000, pic: 'pf3', desc: '女 · 马甲配皮手套，眼神比牌更凶' },
+  { id: 'st-pf4', slot: 'style', name: '甜心锦鲤', price: 16000, pic: 'pf4', desc: '女 · 粉裙配小礼帽，运气好到让人怀疑' },
+  { id: 'st-pf5', slot: 'style', name: '智囊分析师', price: 24000, pic: 'pf5', desc: '女 · 深蓝西装加眼镜，算得清每一手' },
+  /* --- 玩家音色（v4.36）：5 男 5 女，各 12 句快捷语 + 全下喊话，默认男女各一把免费 --- */
+  { id: 'vc-m1', slot: 'voice', name: '男声 · 标准', price: 0, sex: 'm', voice: 'm1', desc: '免费 · 中性清亮的男声，新手默认' },
+  { id: 'vc-f1', slot: 'voice', name: '女声 · 标准', price: 0, sex: 'f', voice: 'f1', desc: '免费 · 自然柔和的女声，新手默认' },
+  { id: 'vc-m2', slot: 'voice', name: '男声 · 少年', price: 18000, sex: 'm', voice: 'm2', desc: '男 · 二十出头，语速快、尾音上扬' },
+  { id: 'vc-m3', slot: 'voice', name: '男声 · 低沉', price: 24000, sex: 'm', voice: 'm3', desc: '男 · 低沉厚实，话不多但压得住场' },
+  { id: 'vc-m4', slot: 'voice', name: '男声 · 沙哑', price: 30000, sex: 'm', voice: 'm4', desc: '男 · 带点烟嗓，老江湖味道' },
+  { id: 'vc-m5', slot: 'voice', name: '男声 · 硬气', price: 36000, sex: 'm', voice: 'm5', desc: '男 · 说话冲、有气势，适合全下' },
+  { id: 'vc-f2', slot: 'voice', name: '女声 · 甜糯', price: 18000, sex: 'f', voice: 'f2', desc: '女 · 甜一点、软一点，听着舒服' },
+  { id: 'vc-f3', slot: 'voice', name: '女声 · 温柔', price: 24000, sex: 'f', voice: 'f3', desc: '女 · 温温柔柔，不催不急' },
+  { id: 'vc-f4', slot: 'voice', name: '女声 · 干练', price: 30000, sex: 'f', voice: 'f4', desc: '女 · 干净利落，节奏快' },
+  { id: 'vc-f5', slot: 'voice', name: '女声 · 优雅', price: 36000, sex: 'f', voice: 'f5', desc: '女 · 成熟从容，语速慢半拍' },
   /* --- 道具：消耗品，买了进「我的道具」，用一次扣一次 --- */
   { id: 'it-cut', slot: 'item', name: '切牌卡', price: 2000, stack: true, weekly: 10, art: 'cut', desc: '有一张就能抢一次切牌，切一次扣 1 张' },
   { id: 'it-time', slot: 'item', name: '加时卡', price: 1000, stack: true, weekly: 10, art: 'time', desc: '有一张就能加时 30 秒，加一次扣 1 张' },
   { id: 'it-ladder', slot: 'item', name: '定级赛次数卡', price: 10000, stack: true, art: 'ladder', desc: '定级 / 排位多补 1 次码，没有免费' },
-  { id: 'it-rename', slot: 'item', name: '改名卡', price: 0, stack: true, free1: true, art: 'rename', desc: '永久免费 1 张，改名后 30 天才能再改' },
+  { id: 'it-rename', slot: 'item', name: '改名卡', price: 20000, stack: true, free1: true, art: 'rename', desc: '永久免费 1 张，之后 20,000 积分一张；改名后 30 天才能再改' },
   /* --- 装饰：牌背 / 桌布 --- */
   { id: 'cb-default', slot: 'cardBack', name: '经典蓝牌背', price: 0, desc: '默认牌背，人人都有' },
   { id: 'cb-gold', slot: 'cardBack', name: '暗金牌背', price: 8000, desc: '斜纹压金，开牌有牌面' },
@@ -136,8 +155,16 @@ const SHOP_ITEMS = [
   { id: 'felt-clay', slot: 'felt', name: '赤陶桌布', price: 16000, desc: '砖红陶土色，暖光下最好看' }
 ];
 /* dealer 槽位多一个「随机」：不选人就交给每局随机 */
+/* 所有可用牌桌形象代码（头像与形象绑定，用同一个 key） */
+const PIC_ALL = ['m', 'f', 'm2', 'f2', 'pm1', 'pm2', 'pm3', 'pm4', 'pm5', 'pf1', 'pf2', 'pf3', 'pf4', 'pf5'];
+const PIC_ITEM = { m: 'st-m', f: 'st-f', m2: 'st-m2', f2: 'st-f2', pm1: 'st-pm1', pm2: 'st-pm2', pm3: 'st-pm3', pm4: 'st-pm4', pm5: 'st-pm5', pf1: 'st-pf1', pf2: 'st-pf2', pf3: 'st-pf3', pf4: 'st-pf4', pf5: 'st-pf5' };
 const SHOP_DEFAULT_EQUIP = { cardBack: 'cb-default', felt: 'felt-default', dealer: 'random', style: '' };
 function shopItem(id) { return SHOP_ITEMS.find(x => x.id === String(id || '')) || null; }
+/* 商城下发：老版形象（hidden）只给已经买过的人，新玩家不看到 */
+function shopCatalog(u) {
+  const own = shopOwned(u);
+  return SHOP_ITEMS.filter(it => !it.hidden || own.indexOf(it.id) >= 0);
+}
 /* 已拥有：免费的非消耗品算人人都有 */
 function shopOwned(u) {
   const own = Object.keys(u.shop || {});
@@ -187,6 +214,13 @@ function shopEquip(u) {
   const st = shopItem(u.equip.style);
   if (st && st.slot === 'style' && own.indexOf(st.id) >= 0) out.style = st.id;
   else out.style = ((u.gender === 'f') ? 'st-f' : 'st-m');
+  /* 音色：默认按性别给免费那把；买过并装备了就穿自己的 */
+  const vc = shopItem(u.equip.voice);
+  if (vc && vc.slot === 'voice' && own.indexOf(vc.id) >= 0 && (!vc.sex || vc.sex === ((u.gender === 'f') ? 'f' : 'm'))) out.voice = vc.id;
+  else out.voice = ((u.gender === 'f') ? 'vc-f1' : 'vc-m1');
+  /* 随机池：空数组 = 全部荷官都参与随机 */
+  const pool = Array.isArray(u.equip.randPool) ? u.equip.randPool : [];
+  out.randPool = pool.filter(id => { const d = shopItem(id); return d && d.slot === 'dealer'; });
   return out;
 }
 
@@ -316,10 +350,11 @@ function weekSettleUser(u, nowMs) {
 }
 function normUser(u) {
   if (!u) return;
-  u.avatar = u.avatar || '😀';
-  // 性别 / 2D 立绘：老账号一律按男生处理
+  // 性别 / 牌桌形象：老账号按性别给默认形象（m 男 / f 女），头像与形象是同一个人
   if (u.gender !== 'f') u.gender = u.gender === 'f' ? 'f' : 'm';
-  if (['m', 'f', 'm2', 'f2'].indexOf(u.pic) < 0) u.pic = u.gender;
+  if (PIC_ALL.indexOf(u.pic) < 0) u.pic = u.gender;
+  if (PIC_ALL.indexOf(u.avatar) < 0) u.avatar = u.pic;   // 老账号的 emoji 头像换成形象小头像
+  else u.avatar = u.pic;
   u.region = u.region || '其他';
   u.playMs = u.playMs || 0;
   u.hands = u.hands || 0;
@@ -402,6 +437,7 @@ function publicUser(k, u) {
     nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, color: ti.color, online: false,
     boost: u.boost || 0,
     chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0, popWeek: u.popWeek || 0,
+    tips: u.tips || 0, tipsBy: u.tipsBy || {}, handsBy: u.handsBy || {},
     optOut: u.optOut, anonymous: u.anonymous,
     shop: { owned: shopOwned(u), equip: shopEquip(u), bag: shopItems(u) },
     ach: u.ach, achScore: achScore(u), achMax: ACH_MAX
@@ -764,7 +800,7 @@ function handleApi(req, res, url, query) {
       const avatar = String(b.avatar || '😀').slice(0, 8);
       const region = String(b.region || '其他').slice(0, 16);
       const gender = b.gender === 'f' ? 'f' : 'm';
-      const pic = b.pic === 'f' || b.pic === 'm' ? b.pic : gender;
+      const pic = PIC_ALL.indexOf(b.pic) >= 0 ? b.pic : gender;
       if (user.length < 2 || user.length > 12) return json(res, 200, { ok: false, err: '昵称要 2–12 个字符' });
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(user)) return json(res, 200, { ok: false, err: '昵称只能用中文、字母、数字、下划线' });
       if (pass.length < 8 || pass.length > 20) return json(res, 200, { ok: false, err: '密码要 8–20 位' });
@@ -779,7 +815,7 @@ function handleApi(req, res, url, query) {
       const salt = newSalt();
       db.users[user] = {
         nick, role: 'player', salt, pw: pwHash(pass, salt), pwEnc: pwSeal(pass), created: now, lastLogin: 0, invite: code,
-        avatar, region, gender, pic, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
+        avatar: pic, region, gender, pic, playMs: 0, hands: 0, decisions: 0, lossSum: 0, wonHands: 0,
         actCall: 0, actFold: 0, actBet: 0, showdown: 0, showdownWon: 0, points: 1000,
         weekKey: weekKeyOf(now), boost: WEEK_BOOST_HANDS
       };
@@ -818,7 +854,7 @@ function handleApi(req, res, url, query) {
       if (u) { u.playMs = (u.playMs || 0) + Math.min(now - s.hb, 5 * 60 * 1000); u.lastSeen = now; }
       s.hb = now;
       return json(res, 200, { ok: true, user: s.user, nick: u.nick || s.user, role: u.role || 'player', avatar: u.avatar, region: u.region, gender: u.gender || 'm', pic: u.pic || u.gender || 'm',
-        points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, tips: u.tips || 0, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
+        points: u.points, chips: u.chips, table: u.table || 0, popularity: u.pop || 0, tips: u.tips || 0, tipsBy: u.tipsBy || {}, handsBy: u.handsBy || {}, popToday: u.popToday || 0, notesCount: (u.notes || []).length, tier: tierOf(u.points).name, color: tierOf(u.points).color });
     }
 
     if (url === '/api/logout') {
@@ -847,10 +883,10 @@ function handleApi(req, res, url, query) {
       const u = normUser(db.users[s3.user]);
       let touched = false, nickChanged = false;
       if (b.gender === 'm' || b.gender === 'f') { u.gender = b.gender; touched = true; }
-      if (['m', 'f', 'm2', 'f2'].indexOf(b.pic) >= 0) {
-        const picItem = { m: 'st-m', f: 'st-f', m2: 'st-m2', f2: 'st-f2' }[b.pic];
+      if (PIC_ALL.indexOf(b.pic) >= 0) {
+        const picItem = PIC_ITEM[b.pic];
         if (shopOwned(u).indexOf(picItem) >= 0) {
-          u.pic = b.pic; touched = true;
+          u.pic = b.pic; u.avatar = b.pic; touched = true;
           u.equip = u.equip || {}; u.equip.style = picItem;   // 设置页手动换形象，商城里的「使用中」跟着变
         }
         else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
@@ -872,8 +908,11 @@ function handleApi(req, res, url, query) {
       }
       if (!touched) return json(res, 200, { ok: false, err: '没有要修改的内容' });
       if (b.gender === 'm' || b.gender === 'f') {
-        // 只改性别、没单独指定立绘时，立绘跟着性别走
+        // 只改性别、没单独指定形象时，形象跟着性别走（免费默认形象），头像一起换
         if (['m2', 'f2'].indexOf(u.pic) < 0 && u.pic !== u.gender) u.pic = u.gender;
+        u.avatar = u.pic;
+      } else {
+        u.avatar = u.pic;
       }
       saveDb();
       return json(res, 200, { ok: true, gender: u.gender, pic: u.pic,
@@ -1146,10 +1185,14 @@ function handleApi(req, res, url, query) {
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s.user]);
-      if (b.avatar != null) u.avatar = String(b.avatar || '🦊').slice(0, 8);
+      if (PIC_ALL.indexOf(b.avatar) >= 0) {
+        const picItem = PIC_ITEM[b.avatar];
+        if (shopOwned(u).indexOf(picItem) >= 0) { u.pic = b.avatar; u.avatar = b.avatar; }
+        else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
+      }
       if (b.region != null) u.region = String(b.region || '其他').slice(0, 16);
       saveDb();
-      return json(res, 200, { ok: true, avatar: u.avatar, region: u.region });
+      return json(res, 200, { ok: true, avatar: u.avatar, pic: u.pic, region: u.region });
     }
 
     if (url === '/api/achieve') {
@@ -1193,6 +1236,12 @@ function handleApi(req, res, url, query) {
       const showdownWon = Math.max(0, Math.min(200, Number(b.showdownWon) || 0));
       const raw = Math.max(-200, Math.min(200, Math.round(Number(b.delta) || 0)));
       u.hands += hands; u.decisions += decisions; u.lossSum += lossSum; u.wonHands += wonHands;
+      /* 亲密度：这一手陪的是哪位荷官，就给那一位 +100（只算这一位，别的荷官不动） */
+      const dn = String(b.dname || '').slice(0, 12);
+      if (dn && hands > 0) {
+        u.handsBy = (u.handsBy && typeof u.handsBy === 'object') ? u.handsBy : {};
+        u.handsBy[dn] = Math.min(999999, (u.handsBy[dn] || 0) + 100 * hands);
+      }
       u.actCall += actCall; u.actFold += actFold; u.actBet += actBet; u.showdown += showdown; u.showdownWon += showdownWon;
       /* 打法频率：逐手累加，前端只发这一步的增量 */
       const num = (v, cap) => Math.max(0, Math.min(cap || 200, Number(v) || 0));
@@ -1241,6 +1290,7 @@ function handleApi(req, res, url, query) {
         },
         tier: ti.name, tierLabel: ti.label, tierIcon: ti.icon, color: ti.color, div: ti.div, divLabel: ti.divLabel,
         nextLabel: ti.nextLabel, nextNeed: ti.nextNeed, boostLeft: u.boost || 0,
+        handsBy: u.handsBy || {}, tipsBy: u.tipsBy || {},
         boost: !!flags.boost, protect: !!flags.protect, damp: !!flags.damp,
         rush: !!flags.rush, punish: !!flags.punish, gainMult: gm, lossMult: lm
       });
@@ -1372,8 +1422,15 @@ function handleApi(req, res, url, query) {
         }
         me.chips = (me.chips || 0) - cost;
         me.tips = (me.tips || 0) + cost;
+        // 亲密度：每位荷官各记各的（历史累计，互不影响），旧的分档只按这一次打赏算，容易一次就顶格
+        const dname = String(b.dname || '').trim().slice(0, 12);
+        if (dname) {
+          me.tipsBy = me.tipsBy || {};
+          me.tipsBy[dname] = (me.tipsBy[dname] || 0) + cost;
+        }
         saveDb();
-        return json(res, 200, { ok: true, dealer: true, chips: me.chips, qty: qty, cost: cost, tips: me.tips || 0 });
+        return json(res, 200, { ok: true, dealer: true, chips: me.chips, qty: qty, cost: cost, tips: me.tips || 0,
+          dealerName: dname, tipsBy: me.tipsBy || {} });
       }
       let target = db.users[to];
       if (!target) target = Object.values(db.users).find(u => u.nick && String(u.nick).toLowerCase() === to.toLowerCase()) || null;
@@ -1407,8 +1464,9 @@ function handleApi(req, res, url, query) {
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const me = normUser(db.users[s.user]);
-      return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
-        owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me) });
+      return json(res, 200, { ok: true, chips: me.chips || 0, items: shopCatalog(me),
+        owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
+        renameGranted: me.renameGranted ? 1 : 0 });
     }
     if (url === '/api/shop/buy') {             // 买东西：装扮买一次永久生效，道具按张累加
       const s = validSession(t);
@@ -1416,45 +1474,59 @@ function handleApi(req, res, url, query) {
       const it = shopItem(b.id);
       if (!it) return json(res, 200, { ok: false, err: '没有这个商品' });
       const me = normUser(db.users[s.user]);
+      /* 音色只卖同性别：男号只能买男声，女号只能买女声 */
+      if (it.slot === 'voice' && it.sex && it.sex !== (me.gender === 'f' ? 'f' : 'm')) {
+        return json(res, 200, { ok: false, err: '音色只卖同性别，异性音色不可购买' });
+      }
       if (!it.stack && shopOwned(me).indexOf(it.id) >= 0 && it.price > 0) {
         return json(res, 200, { ok: false, err: '这个已经买过了' });
       }
-      /* 改名卡：永久免费 1 张，领过就不再给 */
-      if (it.free1) {
-        if (me.renameGranted || (me.items && me.items[it.id] > 0)) {
-          return json(res, 200, { ok: false, err: '永久免费那张已经领过了' });
-        }
+      /* qty：一次买多张 / 一次把本周免费额度领完；非消耗品恒为 1 */
+      const wantQty = Math.max(1, Math.min(99, Math.round(Number(b.qty) || 1)));
+      const qty = it.stack ? wantQty : 1;
+      /* 改名卡：永久免费 1 张，领过之后按单价继续买 */
+      if (it.free1 && !me.renameGranted) {
         me.items = me.items || {};
-        me.items[it.id] = 1;
+        me.items[it.id] = (me.items[it.id] || 0) + 1;
         me.renameGranted = 1;
         saveDb();
-        return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
+        return json(res, 200, { ok: true, chips: me.chips || 0, items: shopCatalog(me),
           owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
-          id: it.id, freeUsed: true });
+          renameGranted: 1, id: it.id, qty: 1, freeQty: 1, paidQty: 0, freeUsed: true });
       }
-      /* 消耗品先看本周免费额度，用完再扣积分 */
-      const useFree = !!(it.weekly && shopTakeFree(me, it.id));
-      if (!useFree && it.price > 0) {
-        if ((me.chips || 0) < it.price) {
-          return json(res, 200, { ok: false, err: `积分不足（账户剩 ${me.chips || 0}，需要 ${it.price}）` });
+      /* 消耗品先吃本周免费额度（可一次吃多张），剩下的按单价扣积分 */
+      let freeQty = 0;
+      if (it.weekly) {
+        const left = (shopFreeLeft(me)[it.id] || 0);
+        freeQty = Math.min(left, qty);
+        if (freeQty > 0) {
+          me.free.used[it.id] = (me.free.used[it.id] || 0) + freeQty;
         }
-        me.chips = (me.chips || 0) - it.price;
+      }
+      const paidQty = qty - freeQty;
+      const cost = paidQty * (it.price || 0);
+      if (paidQty > 0 && cost > 0) {
+        if ((me.chips || 0) < cost) {
+          return json(res, 200, { ok: false, err: `积分不足（账户剩 ${me.chips || 0}，需要 ${cost}）` });
+        }
+        me.chips = (me.chips || 0) - cost;
       }
       if (it.stack) {
         me.items = me.items || {};
-        me.items[it.id] = (me.items[it.id] || 0) + 1;
+        me.items[it.id] = (me.items[it.id] || 0) + qty;
       } else {
         me.shop = me.shop || {};
         me.shop[it.id] = 1;
         /* 买到手直接换上（形象顺带把自己的立绘改掉，别人也看得到） */
         me.equip = me.equip || {};
         me.equip[it.slot] = it.id;
-        if (it.slot === 'style' && it.pic) me.pic = it.pic;
+        if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; }
       }
       saveDb();
-      return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
+      return json(res, 200, { ok: true, chips: me.chips || 0, items: shopCatalog(me),
         owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
-        id: it.id, freeUsed: useFree });
+        renameGranted: me.renameGranted ? 1 : 0,
+        id: it.id, qty: qty, freeQty: freeQty, paidQty: paidQty, cost: cost, freeUsed: freeQty > 0 });
     }
     if (url === '/api/shop/equip') {           // 换：荷官 / 形象 / 牌背 / 桌布，只能换自己拥有的
       const s = validSession(t);
@@ -1464,6 +1536,12 @@ function handleApi(req, res, url, query) {
       if (String(b.id) === 'random') {
         me.equip = me.equip || {};
         me.equip.dealer = 'random';
+        /* 随机池：传了数组就按数组存（只认荷官商品），空数组 = 全部荷官都参与 */
+        if (Array.isArray(b.pool)) {
+          me.equip.randPool = b.pool.map(String).filter(id => {
+            const d = shopItem(id); return d && d.slot === 'dealer';
+          }).slice(0, 40);
+        }
         saveDb();
         return json(res, 200, { ok: true, equip: shopEquip(me), id: 'random' });
       }
@@ -1471,9 +1549,12 @@ function handleApi(req, res, url, query) {
       if (!it) return json(res, 200, { ok: false, err: '没有这个商品' });
       if (it.stack) return json(res, 200, { ok: false, err: '这个要在「我的道具」里用' });
       if (shopOwned(me).indexOf(it.id) < 0) return json(res, 200, { ok: false, err: '还没买这个' });
+      if (it.slot === 'voice' && it.sex && it.sex !== (me.gender === 'f' ? 'f' : 'm')) {
+        return json(res, 200, { ok: false, err: '音色只卖同性别' });
+      }
       me.equip = me.equip || {};
       me.equip[it.slot] = it.id;
-      if (it.slot === 'style' && it.pic) me.pic = it.pic;
+      if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; }
       saveDb();
       return json(res, 200, { ok: true, equip: shopEquip(me), id: it.id });
     }
@@ -1666,6 +1747,7 @@ function roomView(room) {
       return { seat: i, kind: s.kind, name: s.name, ai: s.ai || '', id: s.id || 0, host: s.id === room.hostId, online,
         acct: u ? u.user : null,
         gender: u ? (u.gender || 'm') : 'm',
+        vid: (c && c.vid) || '',
         pic: u ? (u.pic || u.gender || 'm') : 'm',
         chips: u ? (u.chips || 0) : null,
         points: u ? (u.points || 0) : null,
@@ -1771,7 +1853,7 @@ function handle(c, m) {
     room.hostName = room.seats[0].name;
     rooms.set(code, room);
     room.clients.set(c.id, c);
-    c.room = code; c.seat = 0; c.name = room.seats[0].name; c.uid = uid;
+    c.room = code; c.seat = 0; c.name = room.seats[0].name; c.uid = uid; c.vid = String(m.vid || '').slice(0, 8);
     send(c, { t: 'created', code, seat: 0, host: true });
     broadcastRoom(room, roomView(room));
     return;
@@ -1811,7 +1893,7 @@ function handle(c, m) {
         if (uid) room.judges[ji].uid = uid;
       }
       room.clients.set(c.id, c);
-      c.room = code; c.seat = -1; c.role = 'judge'; c.name = room.judges[ji].name; c.uid = uid;
+      c.room = code; c.seat = -1; c.role = 'judge'; c.name = room.judges[ji].name; c.uid = uid; c.vid = String(m.vid || '').slice(0, 8);
       send(c, { t: 'joined', code, seat: -1, host: room.hostId === c.id, role: 'judge', rejoin: isRejoin, started: !!room.started, paused: !!room.judgePaused });
       if (room.judgePaused) send(c, { t: 'judgePause', on: true, by: '' });
       broadcastRoom(room, roomView(room));
@@ -1859,7 +1941,7 @@ function handle(c, m) {
     // 清掉同账号的旧连接
     room.clients.forEach((old, oid) => { if (old.seat === seat && oid !== c.id) room.clients.delete(oid); });
     room.clients.set(c.id, c);
-    c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid;
+    c.room = code; c.seat = seat; c.name = room.seats[seat].name; c.uid = uid; c.vid = String(m.vid || '').slice(0, 8);
     if (wasHost || !room.hostId) {
       const back = !!room.hostOfflineAt;
       room.hostId = c.id; room.hostOfflineAt = 0;
@@ -1995,7 +2077,15 @@ function handle(c, m) {
   }
   if (t === 'chat') {
     // 自己的发言已在本地显示，回显排除发送人，避免自己界面重复两条
-    broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat }, c.id);
+    broadcastRoom(room, { t: 'chat', name: c.name, text: String(m.text || '').slice(0, 60), seat: c.seat,
+      vid: String(m.vid || c.vid || '').slice(0, 8) }, c.id);
+    return;
+  }
+  if (t === 'say') {                           // 发言同步：气泡 + 同一段录音，全房都看到、都听到
+    broadcastRoom(room, { t: 'say', name: c.name, seat: Number.isFinite(Number(m.seat)) ? Number(m.seat) : (c.seat == null ? -1 : c.seat),
+      kind: String(m.kind || 'p').slice(0, 8), who: String(m.who || '').slice(0, 20),
+      text: String(m.text || '').slice(0, 80), clip: String(m.clip || '').slice(0, 48),
+      vid: String(m.vid || '').slice(0, 8) }, c.id);
     return;
   }
   if (t === 'show') {                          // 赢家主动亮牌：广播给房间内其他人
