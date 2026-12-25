@@ -29,11 +29,11 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.37',
+  version: '4.38',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '联机房每手结算时，荷官那句鼓励改成按你自己的输赢说，不再跟着房主走',
-    '音色、我的音色、亲密度和联机发言同步都还在'
+    '商城全部商品和打赏礼物按新号 5 万积分、每日任务与榜单的真实收入重新定了价',
+    '榜单奖励改成额外奖励的量级，亲密度八档同步下调'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -78,81 +78,89 @@ const CHIP_START = 50000;
 const AD_REWARD = 500;
 const AD_DAILY_LIMIT = 3;
 const AD_COOLDOWN_MS = 20 * 1000;
+/* 打赏礼物（v4.38 重定价）：1,000 积分 = 1 人气这条换算全程不变，只把大额礼物的
+   门槛压下来——原来火箭 200,000 是起始资金的 4 倍，等于没人送得起。
+   现值：小心心 1,000 / 玫瑰 2,000 / 啤酒 5,000 / 蛋糕 12,000 / 跑车 30,000 /
+   皇冠 60,000 / 火箭 120,000。小额三个不动（日常随手送），大额四个各降约 40%。 */
 const GIFTS = {
   heart: { name: '小心心', icon: '❤️', cost: 1000, pop: 1 },
   rose: { name: '玫瑰', icon: '🌹', cost: 2000, pop: 2 },
   beer: { name: '啤酒', icon: '🍺', cost: 5000, pop: 5 },
-  cake: { name: '蛋糕', icon: '🎂', cost: 20000, pop: 20 },
-  car: { name: '跑车', icon: '🏎️', cost: 50000, pop: 50 },
-  crown: { name: '皇冠', icon: '👑', cost: 100000, pop: 100 },
-  rocket: { name: '火箭', icon: '🚀', cost: 200000, pop: 200 }
+  cake: { name: '蛋糕', icon: '🎂', cost: 12000, pop: 12 },
+  car: { name: '跑车', icon: '🏎️', cost: 30000, pop: 30 },
+  crown: { name: '皇冠', icon: '👑', cost: 60000, pop: 60 },
+  rocket: { name: '火箭', icon: '🚀', cost: 120000, pop: 120 }
 };
 /* 商城：四类商品 —— 荷官 / 个人形象 / 道具 / 装饰。
    原则：只有样子，不碰牌局公平；荷官只是形象与声音换了人，发牌与判定完全一样。
-   定价锚点：新号 50000 积分；一局 10 手正常波动约 ±3000；荷官是长期装扮，按「打十几场能攒出来」定。 */
+   定价锚点（v4.38 重定价）：新号 50,000 积分；休闲玩家一天收入 ≈ 6,000–8,000
+   （每日任务 3,800–7,800 + 连签 300–5,000 + 广告 1,500），重度玩家叠榜单 ≈ 15,000–40,000。
+   于是：小装饰 = 半天收入（2,000–6,000）；音色 / 牌桌形象 / 普通荷官 = 1–2 天（5,000–12,000）；
+   高级荷官 = 3–13 天（20,000–100,000，阶梯不封顶）。任何单品都不超过起始资金的 2 倍，
+   新号第一天就能买得起第一件。 */
 const SHOP_ITEMS = [
   /* --- 荷官：7-10 免费，1-6 收费；不选则每局随机 --- */
-  { id: 'dl-ajie', slot: 'dealer', name: '荷官 阿杰', price: 12000, dealer: '阿杰', desc: '22 岁 · 男 · 年轻组嗓音' },
-  { id: 'dl-xiaoyu', slot: 'dealer', name: '荷官 小雨', price: 20000, dealer: '小雨', desc: '25 岁 · 女 · 年轻组嗓音' },
-  { id: 'dl-xiaotao', slot: 'dealer', name: '荷官 小桃', price: 28000, dealer: '小桃', desc: '19 岁 · 女 · 年轻组嗓音' },
-  { id: 'dl-linqi', slot: 'dealer', name: '荷官 林琪', price: 22000, dealer: '林琪', desc: '30 岁 · 女 · 中年组嗓音' },
-  { id: 'dl-chenmo', slot: 'dealer', name: '荷官 陈默', price: 16000, dealer: '陈默', desc: '32 岁 · 男 · 中年组嗓音' },
-  { id: 'dl-laozhou', slot: 'dealer', name: '荷官 老周', price: 10000, dealer: '老周', desc: '42 岁 · 男 · 中年组嗓音' },
+  { id: 'dl-ajie', slot: 'dealer', name: '荷官 阿杰', price: 8000, dealer: '阿杰', desc: '22 岁 · 男 · 年轻组嗓音' },
+  { id: 'dl-xiaoyu', slot: 'dealer', name: '荷官 小雨', price: 10000, dealer: '小雨', desc: '25 岁 · 女 · 年轻组嗓音' },
+  { id: 'dl-xiaotao', slot: 'dealer', name: '荷官 小桃', price: 12000, dealer: '小桃', desc: '19 岁 · 女 · 年轻组嗓音' },
+  { id: 'dl-linqi', slot: 'dealer', name: '荷官 林琪', price: 9000, dealer: '林琪', desc: '30 岁 · 女 · 中年组嗓音' },
+  { id: 'dl-chenmo', slot: 'dealer', name: '荷官 陈默', price: 7000, dealer: '陈默', desc: '32 岁 · 男 · 中年组嗓音' },
+  { id: 'dl-laozhou', slot: 'dealer', name: '荷官 老周', price: 5000, dealer: '老周', desc: '42 岁 · 男 · 中年组嗓音' },
   { id: 'dl-afei', slot: 'dealer', name: '荷官 阿菲', price: 0, dealer: '阿菲', desc: '48 岁 · 女 · 年长组嗓音' },
   { id: 'dl-wangbo', slot: 'dealer', name: '荷官 王伯', price: 0, dealer: '王伯', desc: '55 岁 · 男 · 年长组嗓音' },
   { id: 'dl-suyi', slot: 'dealer', name: '荷官 苏姨', price: 0, dealer: '苏姨', desc: '58 岁 · 女 · 年长组嗓音' },
   { id: 'dl-heshu', slot: 'dealer', name: '荷官 何叔', price: 0, dealer: '何叔', desc: '60 岁 · 男 · 年长组嗓音' },
   /* --- 高级荷官：真人单独配音、八档谢语，定价明显高于普通荷官 --- */
-  { id: 'dl-guyan', slot: 'dealer', tier: 'premium', name: '荷官 顾言', price: 60000, dealer: '顾言', desc: '28 岁 · 男 · 暖场型' },
-  { id: 'dl-jiangye', slot: 'dealer', tier: 'premium', name: '荷官 江野', price: 80000, dealer: '江野', desc: '26 岁 · 男 · 痞帅' },
-  { id: 'dl-yezhi', slot: 'dealer', tier: 'premium', name: '荷官 叶知', price: 90000, dealer: '叶知', desc: '24 岁 · 女 · 飒爽' },
-  { id: 'dl-shenyan', slot: 'dealer', tier: 'premium', name: '荷官 沈砚', price: 120000, dealer: '沈砚', desc: '32 岁 · 男 · 管家型' },
-  { id: 'dl-suli', slot: 'dealer', tier: 'premium', name: '荷官 苏黎', price: 150000, dealer: '苏黎', desc: '27 岁 · 女 · 妩媚' },
-  { id: 'dl-wenning', slot: 'dealer', tier: 'premium', name: '荷官 温宁', price: 180000, dealer: '温宁', desc: '30 岁 · 女 · 干练' },
-  { id: 'dl-bailu', slot: 'dealer', tier: 'premium', name: '荷官 白露', price: 210000, dealer: '白露', desc: '33 岁 · 女 · 古典' },
-  { id: 'dl-lujiu', slot: 'dealer', tier: 'premium', name: '荷官 陆九', price: 240000, dealer: '陆九', desc: '35 岁 · 男 · 国风' },
-  { id: 'dl-jibei', slot: 'dealer', tier: 'premium', name: '荷官 纪北', price: 280000, dealer: '纪北', desc: '29 岁 · 女 · 冷艳' },
-  { id: 'dl-chengduo', slot: 'dealer', tier: 'premium', name: '荷官 程铎', price: 320000, dealer: '程铎', desc: '40 岁 · 男 · 老江湖' },
+  { id: 'dl-guyan', slot: 'dealer', tier: 'premium', name: '荷官 顾言', price: 20000, dealer: '顾言', desc: '28 岁 · 男 · 暖场型' },
+  { id: 'dl-jiangye', slot: 'dealer', tier: 'premium', name: '荷官 江野', price: 26000, dealer: '江野', desc: '26 岁 · 男 · 痞帅' },
+  { id: 'dl-yezhi', slot: 'dealer', tier: 'premium', name: '荷官 叶知', price: 32000, dealer: '叶知', desc: '24 岁 · 女 · 飒爽' },
+  { id: 'dl-shenyan', slot: 'dealer', tier: 'premium', name: '荷官 沈砚', price: 40000, dealer: '沈砚', desc: '32 岁 · 男 · 管家型' },
+  { id: 'dl-suli', slot: 'dealer', tier: 'premium', name: '荷官 苏黎', price: 48000, dealer: '苏黎', desc: '27 岁 · 女 · 妩媚' },
+  { id: 'dl-wenning', slot: 'dealer', tier: 'premium', name: '荷官 温宁', price: 56000, dealer: '温宁', desc: '30 岁 · 女 · 干练' },
+  { id: 'dl-bailu', slot: 'dealer', tier: 'premium', name: '荷官 白露', price: 66000, dealer: '白露', desc: '33 岁 · 女 · 古典' },
+  { id: 'dl-lujiu', slot: 'dealer', tier: 'premium', name: '荷官 陆九', price: 76000, dealer: '陆九', desc: '35 岁 · 男 · 国风' },
+  { id: 'dl-jibei', slot: 'dealer', tier: 'premium', name: '荷官 纪北', price: 88000, dealer: '纪北', desc: '29 岁 · 女 · 冷艳' },
+  { id: 'dl-chengduo', slot: 'dealer', tier: 'premium', name: '荷官 程铎', price: 100000, dealer: '程铎', desc: '40 岁 · 男 · 老江湖' },
   /* --- 个人形象：经典男女免费，正装 / 礼服收费 --- */
   { id: 'st-m', slot: 'style', name: '默认男士形象', price: 0, pic: 'm', desc: '免费 · 白衬衫配墨绿马甲，新手默认' },
   { id: 'st-f', slot: 'style', name: '默认女士形象', price: 0, pic: 'f', desc: '免费 · 白衬衫配藏青马甲，新手默认' },
-  { id: 'st-m2', slot: 'style', hidden: 1, name: '正装男士', price: 14000, pic: 'm2', desc: '老版形象 · 深色西装，已买的继续可用' },
-  { id: 'st-f2', slot: 'style', hidden: 1, name: '礼服女士', price: 18000, pic: 'f2', desc: '老版形象 · 晚礼服，已买的继续可用' },
+  { id: 'st-m2', slot: 'style', hidden: 1, name: '正装男士', price: 10000, pic: 'm2', desc: '老版形象 · 深色西装，已买的继续可用' },
+  { id: 'st-f2', slot: 'style', hidden: 1, name: '礼服女士', price: 12000, pic: 'f2', desc: '老版形象 · 晚礼服，已买的继续可用' },
   /* --- 牌桌形象（v4.33）：5 男 5 女，各自带一枚圆形小头像，头像与形象同一个人 --- */
-  { id: 'st-pm1', slot: 'style', name: '霸总高玩', price: 26000, pic: 'pm1', desc: '男 · 马甲西裤配扑克牌，桌上最稳的那位' },
-  { id: 'st-pm2', slot: 'style', name: '街头潮酷', price: 18000, pic: 'pm2', desc: '男 · 连帽卫衣配破洞牛仔，随手抛筹码' },
-  { id: 'st-pm3', slot: 'style', name: '新中式雀神', price: 32000, pic: 'pm3', desc: '男 · 墨绿盘扣立领，一手里捏着翡翠筹码' },
-  { id: 'st-pm4', slot: 'style', name: '雅痞老手', price: 24000, pic: 'pm4', desc: '男 · 宽松西装不系领带，老练又松弛' },
-  { id: 'st-pm5', slot: 'style', name: '元气锦鲤', price: 16000, pic: 'pm5', desc: '男 · 红白棒球服，笑起来像刚摸到好牌' },
-  { id: 'st-pf1', slot: 'style', name: '千金高玩', price: 26000, pic: 'pf1', desc: '女 · 酒红西装套裙，牌拿得比谁都稳' },
-  { id: 'st-pf2', slot: 'style', name: '旗袍雀后', price: 32000, pic: 'pf2', desc: '女 · 墨绿金绣旗袍，慢条斯理收池' },
-  { id: 'st-pf3', slot: 'style', name: '酷飒潮女', price: 18000, pic: 'pf3', desc: '女 · 马甲配皮手套，眼神比牌更凶' },
-  { id: 'st-pf4', slot: 'style', name: '甜心锦鲤', price: 16000, pic: 'pf4', desc: '女 · 粉裙配小礼帽，运气好到让人怀疑' },
-  { id: 'st-pf5', slot: 'style', name: '智囊分析师', price: 24000, pic: 'pf5', desc: '女 · 深蓝西装加眼镜，算得清每一手' },
+  { id: 'st-pm1', slot: 'style', name: '霸总高玩', price: 8000, pic: 'pm1', desc: '男 · 马甲西裤配扑克牌，桌上最稳的那位' },
+  { id: 'st-pm2', slot: 'style', name: '街头潮酷', price: 6000, pic: 'pm2', desc: '男 · 连帽卫衣配破洞牛仔，随手抛筹码' },
+  { id: 'st-pm3', slot: 'style', name: '新中式雀神', price: 10000, pic: 'pm3', desc: '男 · 墨绿盘扣立领，一手里捏着翡翠筹码' },
+  { id: 'st-pm4', slot: 'style', name: '雅痞老手', price: 7000, pic: 'pm4', desc: '男 · 宽松西装不系领带，老练又松弛' },
+  { id: 'st-pm5', slot: 'style', name: '元气锦鲤', price: 5000, pic: 'pm5', desc: '男 · 红白棒球服，笑起来像刚摸到好牌' },
+  { id: 'st-pf1', slot: 'style', name: '千金高玩', price: 8000, pic: 'pf1', desc: '女 · 酒红西装套裙，牌拿得比谁都稳' },
+  { id: 'st-pf2', slot: 'style', name: '旗袍雀后', price: 10000, pic: 'pf2', desc: '女 · 墨绿金绣旗袍，慢条斯理收池' },
+  { id: 'st-pf3', slot: 'style', name: '酷飒潮女', price: 6000, pic: 'pf3', desc: '女 · 马甲配皮手套，眼神比牌更凶' },
+  { id: 'st-pf4', slot: 'style', name: '甜心锦鲤', price: 5000, pic: 'pf4', desc: '女 · 粉裙配小礼帽，运气好到让人怀疑' },
+  { id: 'st-pf5', slot: 'style', name: '智囊分析师', price: 7000, pic: 'pf5', desc: '女 · 深蓝西装加眼镜，算得清每一手' },
   /* --- 玩家音色（v4.36）：5 男 5 女，各 12 句快捷语 + 全下喊话，默认男女各一把免费 --- */
   { id: 'vc-m1', slot: 'voice', name: '男声 · 标准', price: 0, sex: 'm', voice: 'm1', desc: '免费 · 中性清亮的男声，新手默认' },
   { id: 'vc-f1', slot: 'voice', name: '女声 · 标准', price: 0, sex: 'f', voice: 'f1', desc: '免费 · 自然柔和的女声，新手默认' },
-  { id: 'vc-m2', slot: 'voice', name: '男声 · 少年', price: 18000, sex: 'm', voice: 'm2', desc: '男 · 二十出头，语速快、尾音上扬' },
-  { id: 'vc-m3', slot: 'voice', name: '男声 · 低沉', price: 24000, sex: 'm', voice: 'm3', desc: '男 · 低沉厚实，话不多但压得住场' },
-  { id: 'vc-m4', slot: 'voice', name: '男声 · 沙哑', price: 30000, sex: 'm', voice: 'm4', desc: '男 · 带点烟嗓，老江湖味道' },
-  { id: 'vc-m5', slot: 'voice', name: '男声 · 硬气', price: 36000, sex: 'm', voice: 'm5', desc: '男 · 说话冲、有气势，适合全下' },
-  { id: 'vc-f2', slot: 'voice', name: '女声 · 甜糯', price: 18000, sex: 'f', voice: 'f2', desc: '女 · 甜一点、软一点，听着舒服' },
-  { id: 'vc-f3', slot: 'voice', name: '女声 · 温柔', price: 24000, sex: 'f', voice: 'f3', desc: '女 · 温温柔柔，不催不急' },
-  { id: 'vc-f4', slot: 'voice', name: '女声 · 干练', price: 30000, sex: 'f', voice: 'f4', desc: '女 · 干净利落，节奏快' },
-  { id: 'vc-f5', slot: 'voice', name: '女声 · 优雅', price: 36000, sex: 'f', voice: 'f5', desc: '女 · 成熟从容，语速慢半拍' },
+  { id: 'vc-m2', slot: 'voice', name: '男声 · 少年', price: 6000, sex: 'm', voice: 'm2', desc: '男 · 二十出头，语速快、尾音上扬' },
+  { id: 'vc-m3', slot: 'voice', name: '男声 · 低沉', price: 8000, sex: 'm', voice: 'm3', desc: '男 · 低沉厚实，话不多但压得住场' },
+  { id: 'vc-m4', slot: 'voice', name: '男声 · 沙哑', price: 10000, sex: 'm', voice: 'm4', desc: '男 · 带点烟嗓，老江湖味道' },
+  { id: 'vc-m5', slot: 'voice', name: '男声 · 硬气', price: 12000, sex: 'm', voice: 'm5', desc: '男 · 说话冲、有气势，适合全下' },
+  { id: 'vc-f2', slot: 'voice', name: '女声 · 甜糯', price: 6000, sex: 'f', voice: 'f2', desc: '女 · 甜一点、软一点，听着舒服' },
+  { id: 'vc-f3', slot: 'voice', name: '女声 · 温柔', price: 8000, sex: 'f', voice: 'f3', desc: '女 · 温温柔柔，不催不急' },
+  { id: 'vc-f4', slot: 'voice', name: '女声 · 干练', price: 10000, sex: 'f', voice: 'f4', desc: '女 · 干净利落，节奏快' },
+  { id: 'vc-f5', slot: 'voice', name: '女声 · 优雅', price: 12000, sex: 'f', voice: 'f5', desc: '女 · 成熟从容，语速慢半拍' },
   /* --- 道具：消耗品，买了进「我的道具」，用一次扣一次 --- */
-  { id: 'it-cut', slot: 'item', name: '切牌卡', price: 2000, stack: true, weekly: 10, art: 'cut', desc: '有一张就能抢一次切牌，切一次扣 1 张' },
-  { id: 'it-time', slot: 'item', name: '加时卡', price: 1000, stack: true, weekly: 10, art: 'time', desc: '有一张就能加时 30 秒，加一次扣 1 张' },
-  { id: 'it-ladder', slot: 'item', name: '定级赛次数卡', price: 10000, stack: true, art: 'ladder', desc: '定级 / 排位多补 1 次码，没有免费' },
-  { id: 'it-rename', slot: 'item', name: '改名卡', price: 20000, stack: true, free1: true, art: 'rename', desc: '永久免费 1 张，之后 20,000 积分一张；改名后 30 天才能再改' },
+  { id: 'it-cut', slot: 'item', name: '切牌卡', price: 1200, stack: true, weekly: 10, art: 'cut', desc: '有一张就能抢一次切牌，切一次扣 1 张' },
+  { id: 'it-time', slot: 'item', name: '加时卡', price: 600, stack: true, weekly: 10, art: 'time', desc: '有一张就能加时 30 秒，加一次扣 1 张' },
+  { id: 'it-ladder', slot: 'item', name: '定级赛次数卡', price: 5000, stack: true, art: 'ladder', desc: '定级 / 排位多补 1 次码，没有免费' },
+  { id: 'it-rename', slot: 'item', name: '改名卡', price: 10000, stack: true, free1: true, art: 'rename', desc: '永久免费 1 张，之后 10,000 积分一张；改名后 30 天才能再改' },
   /* --- 装饰：牌背 / 桌布 --- */
   { id: 'cb-default', slot: 'cardBack', name: '经典蓝牌背', price: 0, desc: '默认牌背，人人都有' },
-  { id: 'cb-gold', slot: 'cardBack', name: '暗金牌背', price: 8000, desc: '斜纹压金，开牌有牌面' },
-  { id: 'cb-jade', slot: 'cardBack', name: '翡翠牌背', price: 12000, desc: '玉质绿纹，低调耐看' },
-  { id: 'cb-crimson', slot: 'cardBack', name: '朱砂牌背', price: 20000, desc: '朱红细纹，桌上最显眼' },
+  { id: 'cb-gold', slot: 'cardBack', name: '暗金牌背', price: 2000, desc: '斜纹压金，开牌有牌面' },
+  { id: 'cb-jade', slot: 'cardBack', name: '翡翠牌背', price: 3500, desc: '玉质绿纹，低调耐看' },
+  { id: 'cb-crimson', slot: 'cardBack', name: '朱砂牌背', price: 6000, desc: '朱红细纹，桌上最显眼' },
   { id: 'felt-default', slot: 'felt', name: '翡翠绿桌布', price: 0, desc: '默认桌布' },
-  { id: 'felt-midnight', slot: 'felt', name: '午夜蓝桌布', price: 10000, desc: '深蓝绒面，夜里更耐看' },
-  { id: 'felt-clay', slot: 'felt', name: '赤陶桌布', price: 16000, desc: '砖红陶土色，暖光下最好看' }
+  { id: 'felt-midnight', slot: 'felt', name: '午夜蓝桌布', price: 3000, desc: '深蓝绒面，夜里更耐看' },
+  { id: 'felt-clay', slot: 'felt', name: '赤陶桌布', price: 5000, desc: '砖红陶土色，暖光下最好看' }
 ];
 /* dealer 槽位多一个「随机」：不选人就交给每局随机 */
 /* 所有可用牌桌形象代码（头像与形象绑定，用同一个 key） */
@@ -227,16 +235,17 @@ function shopEquip(u) {
 /* 榜单奖励：每日 23:59 结算四个榜（段位榜 / 人气榜 / 积分榜 / 成就榜） */
 /* ---------------- 榜单奖励 ----------------
    经济锚点：新号 50000 积分；常见带入 1000–5000；一场 10 手正常波动约 ±3000。
-   日榜奖励应与「认真打几场」同量级，不能一把翻几倍身家：
-     第 1 名 ≈ 10 场收益（30000）、第 2 名 ≈ 7 场（20000）、第 3 名 ≈ 4 场（12000）
-     第 4–10 名 ≈ 2 场（6000）、第 11–50 名 ≈ 半场（1500）
+   v4.38 重定价：日榜是「每天结算」的，原来第 1 名 30,000 等于一天到手两三件装扮，
+   商城价格就没意义了。改成第 1 名 12,000（≈ 认真打两天的任务收入）、第 2 名 8,000、
+   第 3 名 5,000、第 4–10 名 2,500、第 11–50 名 600——是「额外奖励」，不是主要收入。
+   四个榜都拿第一最多 43,200（段位 12,000 / 成就 14,400 / 人气 9,600 / 积分 7,200）。
    段位榜最值钱（纯技术），人气榜次之（要花积分送礼），积分榜最低（本身就有积分，避免滚雪球） */
 const REWARD_BANDS = [
-  { from: 1, to: 1, chips: 30000, label: '第 1 名' },
-  { from: 2, to: 2, chips: 20000, label: '第 2 名' },
-  { from: 3, to: 3, chips: 12000, label: '第 3 名' },
-  { from: 4, to: 10, chips: 6000, label: '第 4–10 名' },
-  { from: 11, to: 50, chips: 1500, label: '第 11–50 名' }
+  { from: 1, to: 1, chips: 12000, label: '第 1 名' },
+  { from: 2, to: 2, chips: 8000, label: '第 2 名' },
+  { from: 3, to: 3, chips: 5000, label: '第 3 名' },
+  { from: 4, to: 10, chips: 2500, label: '第 4–10 名' },
+  { from: 11, to: 50, chips: 600, label: '第 11–50 名' }
 ];
 const BOARD_FACTOR = { tier: 1, pop: 0.8, chips: 0.6, ach: 1.2 };
 const BOARD_TITLE = { tier: '段位榜', pop: '人气榜', chips: '积分榜', ach: '成就榜' };
