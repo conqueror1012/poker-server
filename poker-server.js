@@ -29,12 +29,13 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.39',
+  version: '4.43',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '牌桌座位改成荷官式半身立绘，座位信息重新排版，横竖屏都不遮挡不溢出',
-    '修改头像、牌桌形象、性别三者联动；道具购买统一收进商城，商城购买加二次确认',
-    '修复进牌桌无声音、每日任务条遮挡、商城小头像显示不全、酷飒潮女与默认女形象撞脸'
+    '「正装男士」形象下架，仍在使用的账号按性别回到默认形象',
+    '快捷语音加了先后次序：有人在说话时其他人先等着，电脑和荷官不再打断玩家',
+    '牌桌右上角常显剩余积分与剩余补码次数；座位上的手牌、筹码、位置与类型不再互相遮挡',
+    '定级赛里电脑类型彻底隐藏，点击、弹幕与聊天都不再泄露'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -125,7 +126,6 @@ const SHOP_ITEMS = [
   /* --- 个人形象：经典男女免费，正装 / 礼服收费 --- */
   { id: 'st-m', slot: 'style', name: '默认男士形象', price: 0, pic: 'm', desc: '免费 · 白衬衫配墨绿马甲，新手默认' },
   { id: 'st-f', slot: 'style', name: '默认女士形象', price: 0, pic: 'f', desc: '免费 · 白衬衫配藏青马甲，新手默认' },
-  { id: 'st-m2', slot: 'style', hidden: 1, name: '正装男士', price: 10000, pic: 'm2', desc: '老版形象 · 深色西装，已买的继续可用' },
   { id: 'st-f2', slot: 'style', hidden: 1, name: '礼服女士', price: 12000, pic: 'f2', desc: '老版形象 · 晚礼服，已买的继续可用' },
   /* --- 牌桌形象（v4.33）：5 男 5 女，各自带一枚圆形小头像，头像与形象同一个人 --- */
   { id: 'st-pm1', slot: 'style', name: '霸总高玩', price: 8000, pic: 'pm1', desc: '男 · 马甲西裤配扑克牌，桌上最稳的那位' },
@@ -164,8 +164,9 @@ const SHOP_ITEMS = [
   { id: 'felt-clay', slot: 'felt', name: '赤陶桌布', price: 5000, desc: '砖红陶土色，暖光下最好看' }
 ];
 /* dealer 槽位多一个「随机」：不选人就交给每局随机 */
-/* 所有可用牌桌形象代码（头像与形象绑定，用同一个 key） */
-const PIC_ALL = ['m', 'f', 'm2', 'f2', 'pm1', 'pm2', 'pm3', 'pm4', 'pm5', 'pf1', 'pf2', 'pf3', 'pf4', 'pf5'];
+/* 所有可用牌桌形象代码（头像与形象绑定，用同一个 key）。正装男士 m2 已下架：
+   老账号的 pic 是 m2 时，normUser 会按性别自动回落到默认形象 */
+const PIC_ALL = ['m', 'f', 'f2', 'pm1', 'pm2', 'pm3', 'pm4', 'pm5', 'pf1', 'pf2', 'pf3', 'pf4', 'pf5'];
 /* 形象自带性别：改形象时性别跟着走，三者（头像 / 牌桌形象 / 性别）永远一致 */
 function picGender(p) {
   const k = String(p || '');
@@ -174,7 +175,7 @@ function picGender(p) {
   if (k === 'f' || k === 'f2') return 'f';
   return 'm';
 }
-const PIC_ITEM = { m: 'st-m', f: 'st-f', m2: 'st-m2', f2: 'st-f2', pm1: 'st-pm1', pm2: 'st-pm2', pm3: 'st-pm3', pm4: 'st-pm4', pm5: 'st-pm5', pf1: 'st-pf1', pf2: 'st-pf2', pf3: 'st-pf3', pf4: 'st-pf4', pf5: 'st-pf5' };
+const PIC_ITEM = { m: 'st-m', f: 'st-f', f2: 'st-f2', pm1: 'st-pm1', pm2: 'st-pm2', pm3: 'st-pm3', pm4: 'st-pm4', pm5: 'st-pm5', pf1: 'st-pf1', pf2: 'st-pf2', pf3: 'st-pf3', pf4: 'st-pf4', pf5: 'st-pf5' };
 const SHOP_DEFAULT_EQUIP = { cardBack: 'cb-default', felt: 'felt-default', dealer: 'random', style: '' };
 function shopItem(id) { return SHOP_ITEMS.find(x => x.id === String(id || '')) || null; }
 /* 商城下发：老版形象（hidden）只给已经买过的人，新玩家不看到 */
@@ -373,6 +374,8 @@ function normUser(u) {
   if (PIC_ALL.indexOf(u.pic) < 0) u.pic = u.gender;
   if (PIC_ALL.indexOf(u.avatar) < 0) u.avatar = u.pic;   // 老账号的 emoji 头像换成形象小头像
   else u.avatar = u.pic;
+  /* 正装男士已下架：装备栏里残留的 st-m2 跟着换成当前形象的默认那件，商城才不会显示一个已不存在的「使用中」 */
+  if (u.equip && u.equip.style === 'st-m2') u.equip.style = PIC_ITEM[u.pic] || 'st-m';
   u.region = u.region || '其他';
   u.playMs = u.playMs || 0;
   u.hands = u.hands || 0;
@@ -444,7 +447,7 @@ function publicUser(k, u) {
   weekSettleUser(u);
   const ti = tierInfo(u.points);
   return {
-    user: k, nick: u.nick || k, avatar: u.avatar, region: u.region, gender: u.gender || 'm', pic: u.pic || u.gender || 'm',
+    user: k, nick: u.nick || k, avatar: u.avatar, region: u.region, gender: u.gender || 'm', pic: u.pic || u.gender || 'm', avc: u.avc || '',
     playMs: u.playMs, hands: u.hands, decisions: u.decisions, wonHands: u.wonHands,
     actCall: u.actCall, actFold: u.actFold, actBet: u.actBet, showdown: u.showdown, showdownWon: u.showdownWon,
     vpipN: u.vpipN, pfrN: u.pfrN, tbMake: u.tbMake, tbOpp: u.tbOpp,
@@ -927,15 +930,16 @@ function handleApi(req, res, url, query) {
         touched = true;
       }
       if (!touched) return json(res, 200, { ok: false, err: '没有要修改的内容' });
+      u.avc = '';    // 换了形象/性别：手截的小头像作废，回到这套形象自带的头像
       if (b.gender === 'm' || b.gender === 'f') {
-        // 只改性别、没单独指定形象时，形象跟着性别走（免费默认形象），头像一起换
-        if (['m2', 'f2'].indexOf(u.pic) < 0 && u.pic !== u.gender) u.pic = u.gender;
+        // 只改性别、没单独指定形象时，形象跟着性别走（礼服女 f2 是付费老形象，保留）
+        if (u.pic !== 'f2' && u.pic !== u.gender) u.pic = u.gender;
         u.avatar = u.pic;
       } else {
         u.avatar = u.pic;
       }
       saveDb();
-      return json(res, 200, { ok: true, gender: u.gender, pic: u.pic,
+      return json(res, 200, { ok: true, gender: u.gender, pic: u.pic, avc: u.avc || '',
         nick: nickChanged ? u.nick : undefined, bag: shopItems(u), free: shopFreeLeft(u),
         renameAt: u.renameAt || 0 });
     }
@@ -1186,6 +1190,7 @@ function handleApi(req, res, url, query) {
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = publicUser(s.user, db.users[s.user]);
+      u.avc = (db.users[s.user] && db.users[s.user].avc) || '';   // 手截的小头像
       const live = sessionsOf(s.user).filter(x => sessOnline(x));
       u.online = live.length > 0;
       const nu = normUser(db.users[s.user]);
@@ -1201,6 +1206,19 @@ function handleApi(req, res, url, query) {
       u.room = myRoom;
       return json(res, 200, { ok: true, me: u });
     }
+    /* 从牌桌形象立绘上手截一个小头像：只换头像，形象和性别不动 */
+    if (url === '/api/avatarCrop') {
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const u = normUser(db.users[s.user]);
+      const crop = String(b.crop || '');
+      if (!crop) { u.avc = ''; saveDb(); return json(res, 200, { ok: true, avc: '' }); }
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(crop)) return json(res, 200, { ok: false, err: '图片格式不支持' });
+      if (crop.length > 500000) return json(res, 200, { ok: false, err: '截的图太大了，重试一次' });
+      u.avc = crop;                    // 每位玩家自己存一份，跟着形象/账号走
+      saveDb();
+      return json(res, 200, { ok: true, avc: u.avc, pic: u.pic, gender: u.gender });
+    }
     if (url === '/api/updateProfile') {
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
@@ -1210,13 +1228,14 @@ function handleApi(req, res, url, query) {
         if (shopOwned(u).indexOf(picItem) >= 0) {
           u.pic = b.avatar; u.avatar = b.avatar;
           u.gender = picGender(b.avatar);   // 头像 / 牌桌形象 / 性别一起变
+          u.avc = '';                        // 手截的小头像跟着作废
           u.equip = u.equip || {}; u.equip.style = picItem;
         }
         else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
       }
       if (b.region != null) u.region = String(b.region || '其他').slice(0, 16);
       saveDb();
-      return json(res, 200, { ok: true, avatar: u.avatar, pic: u.pic, region: u.region });
+      return json(res, 200, { ok: true, avatar: u.avatar, pic: u.pic, region: u.region, avc: u.avc || '' });
     }
 
     if (url === '/api/achieve') {
@@ -1544,10 +1563,11 @@ function handleApi(req, res, url, query) {
         /* 买到手直接换上（形象顺带把自己的立绘改掉，别人也看得到） */
         me.equip = me.equip || {};
         me.equip[it.slot] = it.id;
-        if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; }
+        if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; me.gender = picGender(it.pic); me.avc = ''; }
       }
       saveDb();
       return json(res, 200, { ok: true, chips: me.chips || 0, items: shopCatalog(me),
+        pic: me.pic, gender: me.gender, avc: me.avc || '',
         owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
         renameGranted: me.renameGranted ? 1 : 0,
         id: it.id, qty: qty, freeQty: freeQty, paidQty: paidQty, cost: cost, freeUsed: freeQty > 0 });
@@ -1578,9 +1598,9 @@ function handleApi(req, res, url, query) {
       }
       me.equip = me.equip || {};
       me.equip[it.slot] = it.id;
-      if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; }
+      if (it.slot === 'style' && it.pic) { me.pic = it.pic; me.avatar = it.pic; me.gender = picGender(it.pic); me.avc = ''; }
       saveDb();
-      return json(res, 200, { ok: true, equip: shopEquip(me), id: it.id });
+      return json(res, 200, { ok: true, equip: shopEquip(me), id: it.id, pic: me.pic, gender: me.gender, avc: me.avc || '' });
     }
     if (url === '/api/shop/use') {              // 用道具：扣一张库存（改名卡由客户端先改好昵称再调）
       const s = validSession(t);
