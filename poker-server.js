@@ -29,13 +29,14 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.15',
+  version: '4.30',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '语言切换改成一格三选，简 / 繁 / EN 直接点，选中高亮',
-    '英文界面补齐结算页与个人画像，不再中英夹杂或自己来回切',
-    '打赏荷官的弹幕更醒目，联机房里其他人也能看到并听到荷官道谢',
-    '上一场报告卡离开主页即收起；测试账号的引导常驻'
+    '荷官阵容扩到 20 位：新来 10 位高级荷官，各有立绘、脾气和来历',
+    '高级荷官是单独录的真人声音，进场一句、致谢八句，每位都不一样',
+    '打赏谢语从四档扩成八档，送得越重，荷官说的话越不一样',
+    '商城荷官页点开就能看大立绘、听一句开场，再决定用谁',
+    '高级荷官另外定价，越靠后的越贵；不选照样是每局随机'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -89,6 +90,106 @@ const GIFTS = {
   crown: { name: '皇冠', icon: '👑', cost: 100000, pop: 100 },
   rocket: { name: '火箭', icon: '🚀', cost: 200000, pop: 200 }
 };
+/* 商城：四类商品 —— 荷官 / 个人形象 / 道具 / 装饰。
+   原则：只有样子，不碰牌局公平；荷官只是形象与声音换了人，发牌与判定完全一样。
+   定价锚点：新号 50000 积分；一局 10 手正常波动约 ±3000；荷官是长期装扮，按「打十几场能攒出来」定。 */
+const SHOP_ITEMS = [
+  /* --- 荷官：7-10 免费，1-6 收费；不选则每局随机 --- */
+  { id: 'dl-ajie', slot: 'dealer', name: '荷官 阿杰', price: 12000, dealer: '阿杰', desc: '22 岁 · 男 · 年轻组嗓音' },
+  { id: 'dl-xiaoyu', slot: 'dealer', name: '荷官 小雨', price: 20000, dealer: '小雨', desc: '25 岁 · 女 · 年轻组嗓音' },
+  { id: 'dl-xiaotao', slot: 'dealer', name: '荷官 小桃', price: 28000, dealer: '小桃', desc: '19 岁 · 女 · 年轻组嗓音' },
+  { id: 'dl-linqi', slot: 'dealer', name: '荷官 林琪', price: 22000, dealer: '林琪', desc: '30 岁 · 女 · 中年组嗓音' },
+  { id: 'dl-chenmo', slot: 'dealer', name: '荷官 陈默', price: 16000, dealer: '陈默', desc: '32 岁 · 男 · 中年组嗓音' },
+  { id: 'dl-laozhou', slot: 'dealer', name: '荷官 老周', price: 10000, dealer: '老周', desc: '42 岁 · 男 · 中年组嗓音' },
+  { id: 'dl-afei', slot: 'dealer', name: '荷官 阿菲', price: 0, dealer: '阿菲', desc: '48 岁 · 女 · 年长组嗓音' },
+  { id: 'dl-wangbo', slot: 'dealer', name: '荷官 王伯', price: 0, dealer: '王伯', desc: '55 岁 · 男 · 年长组嗓音' },
+  { id: 'dl-suyi', slot: 'dealer', name: '荷官 苏姨', price: 0, dealer: '苏姨', desc: '58 岁 · 女 · 年长组嗓音' },
+  { id: 'dl-heshu', slot: 'dealer', name: '荷官 何叔', price: 0, dealer: '何叔', desc: '60 岁 · 男 · 年长组嗓音' },
+  /* --- 高级荷官：真人单独配音、八档谢语，定价明显高于普通荷官 --- */
+  { id: 'dl-guyan', slot: 'dealer', tier: 'premium', name: '荷官 顾言', price: 60000, dealer: '顾言', desc: '28 岁 · 男 · 暖场型' },
+  { id: 'dl-jiangye', slot: 'dealer', tier: 'premium', name: '荷官 江野', price: 80000, dealer: '江野', desc: '26 岁 · 男 · 痞帅' },
+  { id: 'dl-yezhi', slot: 'dealer', tier: 'premium', name: '荷官 叶知', price: 90000, dealer: '叶知', desc: '24 岁 · 女 · 飒爽' },
+  { id: 'dl-shenyan', slot: 'dealer', tier: 'premium', name: '荷官 沈砚', price: 120000, dealer: '沈砚', desc: '32 岁 · 男 · 管家型' },
+  { id: 'dl-suli', slot: 'dealer', tier: 'premium', name: '荷官 苏黎', price: 150000, dealer: '苏黎', desc: '27 岁 · 女 · 妩媚' },
+  { id: 'dl-wenning', slot: 'dealer', tier: 'premium', name: '荷官 温宁', price: 180000, dealer: '温宁', desc: '30 岁 · 女 · 干练' },
+  { id: 'dl-bailu', slot: 'dealer', tier: 'premium', name: '荷官 白露', price: 210000, dealer: '白露', desc: '33 岁 · 女 · 古典' },
+  { id: 'dl-lujiu', slot: 'dealer', tier: 'premium', name: '荷官 陆九', price: 240000, dealer: '陆九', desc: '35 岁 · 男 · 国风' },
+  { id: 'dl-jibei', slot: 'dealer', tier: 'premium', name: '荷官 纪北', price: 280000, dealer: '纪北', desc: '29 岁 · 女 · 冷艳' },
+  { id: 'dl-chengduo', slot: 'dealer', tier: 'premium', name: '荷官 程铎', price: 320000, dealer: '程铎', desc: '40 岁 · 男 · 老江湖' },
+  /* --- 个人形象：经典男女免费，正装 / 礼服收费 --- */
+  { id: 'st-m', slot: 'style', name: '经典男立绘', price: 0, pic: 'm', desc: '默认男生半身立绘' },
+  { id: 'st-f', slot: 'style', name: '经典女立绘', price: 0, pic: 'f', desc: '默认女生半身立绘' },
+  { id: 'st-m2', slot: 'style', name: '正装男立绘', price: 14000, pic: 'm2', desc: '深色西装 · 上桌更正式' },
+  { id: 'st-f2', slot: 'style', name: '礼服女立绘', price: 18000, pic: 'f2', desc: '晚礼服 · 灯光下最显眼' },
+  /* --- 道具：消耗品，买了进「我的道具」，用一次扣一次 --- */
+  { id: 'it-cut', slot: 'item', name: '切牌卡', price: 2000, stack: true, weekly: 10, art: 'cut', desc: '有一张就能抢一次切牌，切一次扣 1 张' },
+  { id: 'it-time', slot: 'item', name: '加时卡', price: 1000, stack: true, weekly: 10, art: 'time', desc: '有一张就能加时 30 秒，加一次扣 1 张' },
+  { id: 'it-ladder', slot: 'item', name: '定级赛次数卡', price: 10000, stack: true, art: 'ladder', desc: '定级 / 排位多补 1 次码，没有免费' },
+  { id: 'it-rename', slot: 'item', name: '改名卡', price: 0, stack: true, free1: true, art: 'rename', desc: '永久免费 1 张，改名后 30 天才能再改' },
+  /* --- 装饰：牌背 / 桌布 --- */
+  { id: 'cb-default', slot: 'cardBack', name: '经典蓝牌背', price: 0, desc: '默认牌背，人人都有' },
+  { id: 'cb-gold', slot: 'cardBack', name: '暗金牌背', price: 8000, desc: '斜纹压金，开牌有牌面' },
+  { id: 'cb-jade', slot: 'cardBack', name: '翡翠牌背', price: 12000, desc: '玉质绿纹，低调耐看' },
+  { id: 'cb-crimson', slot: 'cardBack', name: '朱砂牌背', price: 20000, desc: '朱红细纹，桌上最显眼' },
+  { id: 'felt-default', slot: 'felt', name: '翡翠绿桌布', price: 0, desc: '默认桌布' },
+  { id: 'felt-midnight', slot: 'felt', name: '午夜蓝桌布', price: 10000, desc: '深蓝绒面，夜里更耐看' },
+  { id: 'felt-clay', slot: 'felt', name: '赤陶桌布', price: 16000, desc: '砖红陶土色，暖光下最好看' }
+];
+/* dealer 槽位多一个「随机」：不选人就交给每局随机 */
+const SHOP_DEFAULT_EQUIP = { cardBack: 'cb-default', felt: 'felt-default', dealer: 'random', style: '' };
+function shopItem(id) { return SHOP_ITEMS.find(x => x.id === String(id || '')) || null; }
+/* 已拥有：免费的非消耗品算人人都有 */
+function shopOwned(u) {
+  const own = Object.keys(u.shop || {});
+  SHOP_ITEMS.forEach(it => { if (it.price === 0 && !it.stack && own.indexOf(it.id) < 0) own.push(it.id); });
+  return own.filter(id => !!shopItem(id));
+}
+/* 每周免费购买额度：每种消耗品每周送几张，用掉就恢复原价（周键与排位赛同一套） */
+function shopFreeLeft(u, nowMs) {
+  const wk = shopWeekKey(nowMs || Date.now());
+  u.free = (u.free && typeof u.free === 'object') ? u.free : {};
+  if (u.free.wk !== wk) u.free = { wk: wk, used: {} };
+  u.free.used = (u.free.used && typeof u.free.used === 'object') ? u.free.used : {};
+  const out = {};
+  SHOP_ITEMS.forEach(it => {
+    if (!it.weekly) return;
+    out[it.id] = Math.max(0, it.weekly - (u.free.used[it.id] || 0));
+  });
+  return out;
+}
+function shopTakeFree(u, id) {
+  const left = shopFreeLeft(u)[id] || 0;
+  if (left <= 0) return false;
+  u.free.used[id] = (u.free.used[id] || 0) + 1;
+  return true;
+}
+/* 消耗品库存 */
+function shopItems(u) {
+  u.items = (u.items && typeof u.items === 'object') ? u.items : {};
+  const out = {};
+  SHOP_ITEMS.forEach(it => { if (it.stack && u.items[it.id] > 0) out[it.id] = u.items[it.id]; });
+  return out;
+}
+function shopEquip(u) {
+  u.equip = u.equip || {};
+  const out = {};
+  const own = shopOwned(u);
+  ['cardBack', 'felt'].forEach(slot => {
+    const id = u.equip[slot];
+    const it = shopItem(id);
+    out[slot] = (it && it.slot === slot && own.indexOf(id) >= 0) ? id : SHOP_DEFAULT_EQUIP[slot];
+  });
+  /* 荷官：默认 random；选了某位就得先拥有 */
+  const dl = u.equip.dealer;
+  const dlt = shopItem(dl);
+  out.dealer = (dlt && dlt.slot === 'dealer' && own.indexOf(dl) >= 0) ? dl : 'random';
+  /* 形象：按性别给默认，买了更有面子的就穿 */
+  const st = shopItem(u.equip.style);
+  if (st && st.slot === 'style' && own.indexOf(st.id) >= 0) out.style = st.id;
+  else out.style = ((u.gender === 'f') ? 'st-f' : 'st-m');
+  return out;
+}
+
 /* 榜单奖励：每日 23:59 结算四个榜（段位榜 / 人气榜 / 积分榜 / 成就榜） */
 /* ---------------- 榜单奖励 ----------------
    经济锚点：新号 50000 积分；常见带入 1000–5000；一场 10 手正常波动约 ±3000。
@@ -218,7 +319,7 @@ function normUser(u) {
   u.avatar = u.avatar || '😀';
   // 性别 / 2D 立绘：老账号一律按男生处理
   if (u.gender !== 'f') u.gender = u.gender === 'f' ? 'f' : 'm';
-  if (u.pic !== 'f' && u.pic !== 'm') u.pic = u.gender;
+  if (['m', 'f', 'm2', 'f2'].indexOf(u.pic) < 0) u.pic = u.gender;
   u.region = u.region || '其他';
   u.playMs = u.playMs || 0;
   u.hands = u.hands || 0;
@@ -253,6 +354,17 @@ function normUser(u) {
   u.popWeek = u.popWeek || 0;      // 本周人气（人气榜口径，每周一 00:01 重置）
   u.notes = u.notes || [];         // 系统通知（榜单奖励等）
   u.ach = u.ach || { unlocked: {}, count: {} };   // 成就勋章：解锁集合 + 达成次数
+  u.shop = (u.shop && typeof u.shop === 'object') ? u.shop : {};   // 商城已购装扮 {itemId:1}
+  /* v4.29 道具改为「有卡就能用」：老账号一次性补 10 张切牌卡 + 10 张加时卡 + 1 张改名卡 */
+  u.items = (u.items && typeof u.items === 'object') ? u.items : {};
+  if (!u.itemsInit29) {
+    u.items['it-cut'] = (u.items['it-cut'] || 0) + 10;
+    u.items['it-time'] = (u.items['it-time'] || 0) + 10;
+    if (!(u.items['it-rename'] > 0)) u.items['it-rename'] = 1;
+    u.itemsInit29 = 1;
+    u.renameGranted = 1;
+  }
+  u.equip = (u.equip && typeof u.equip === 'object') ? u.equip : {};  // 当前装备 {cardBack, felt}
   u.optOut = !!u.optOut;           // true = 不参与排行：不上榜、不拿榜单奖励
   u.anonymous = !!u.anonymous;     // true = 匿名：榜单显示匿名人，仍参与排行、仍拿奖励
   return u;
@@ -291,6 +403,7 @@ function publicUser(k, u) {
     boost: u.boost || 0,
     chips: u.chips, popularity: u.pop || 0, popToday: u.popToday || 0, popWeek: u.popWeek || 0,
     optOut: u.optOut, anonymous: u.anonymous,
+    shop: { owned: shopOwned(u), equip: shopEquip(u), bag: shopItems(u) },
     ach: u.ach, achScore: achScore(u), achMax: ACH_MAX
   };
 }
@@ -305,6 +418,8 @@ function hkParts(ts) {
   const d = new Date(ts + TZ8);
   return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), dow: d.getUTCDay() };
 }
+/* 商城免费额度按自然周，每周一 00:01 重置：整体推迟一分钟再取周键 */
+function shopWeekKey(ts) { return weekKeyOf(ts - 60000); }
 function weekKeyOf(ts) {
   const p = hkParts(ts);
   const t = new Date(Date.UTC(p.y, p.m - 1, p.d));
@@ -730,16 +845,40 @@ function handleApi(req, res, url, query) {
       const s3 = validSession(t);
       if (!s3) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
       const u = normUser(db.users[s3.user]);
-      let touched = false;
+      let touched = false, nickChanged = false;
       if (b.gender === 'm' || b.gender === 'f') { u.gender = b.gender; touched = true; }
-      if (b.pic === 'm' || b.pic === 'f') { u.pic = b.pic; touched = true; }
+      if (['m', 'f', 'm2', 'f2'].indexOf(b.pic) >= 0) {
+        const picItem = { m: 'st-m', f: 'st-f', m2: 'st-m2', f2: 'st-f2' }[b.pic];
+        if (shopOwned(u).indexOf(picItem) >= 0) {
+          u.pic = b.pic; touched = true;
+          u.equip = u.equip || {}; u.equip.style = picItem;   // 设置页手动换形象，商城里的「使用中」跟着变
+        }
+        else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
+      }
+      if (b.nick != null) {                       // 改名：要有一张改名卡，且 30 天只能改一次
+        const nn = String(b.nick || '').trim();
+        if (nn.length < 2 || nn.length > 10) return json(res, 200, { ok: false, err: '昵称要 2~10 个字' });
+        if (nn === (u.nick || s3.user)) return json(res, 200, { ok: false, err: '跟现在一样，换个别的' });
+        if (!u.renameGranted && !(u.items && u.items['it-rename'] > 0)) return json(res, 200, { ok: false, err: '还没有改名卡，先去商城领' });
+        const gap = 30 * 24 * 3600 * 1000;
+        if (u.renameAt && Date.now() - u.renameAt < gap) {
+          const days = Math.max(1, Math.ceil((gap - (Date.now() - u.renameAt)) / 86400000));
+          return json(res, 200, { ok: false, err: `改名卡 30 天只能用一次，还要等 ${days} 天` });
+        }
+        u.nick = nn;
+        u.renameAt = Date.now();   // 改名卡是「永久持有」，不扣卡，靠 30 天冷却限次
+        nickChanged = true;
+        touched = true;
+      }
       if (!touched) return json(res, 200, { ok: false, err: '没有要修改的内容' });
       if (b.gender === 'm' || b.gender === 'f') {
         // 只改性别、没单独指定立绘时，立绘跟着性别走
-        if (b.pic !== 'm' && b.pic !== 'f' && u.pic !== u.gender) u.pic = u.gender;
+        if (['m2', 'f2'].indexOf(u.pic) < 0 && u.pic !== u.gender) u.pic = u.gender;
       }
       saveDb();
-      return json(res, 200, { ok: true, gender: u.gender, pic: u.pic });
+      return json(res, 200, { ok: true, gender: u.gender, pic: u.pic,
+        nick: nickChanged ? u.nick : undefined, bag: shopItems(u), free: shopFreeLeft(u),
+        renameAt: u.renameAt || 0 });
     }
 
     if (url === '/api/admin/players') {
@@ -1264,6 +1403,92 @@ function handleApi(req, res, url, query) {
       return json(res, 200, { ok: true, chips: me.chips, table: me.table, to: to, qty: qty,
         pop: tu.pop, popToday: tu.popToday, popWeek: tu.popWeek });
     }
+    if (url === '/api/shop') {                 // 商城：商品 + 已购 + 当前装备 + 账户积分
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const me = normUser(db.users[s.user]);
+      return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
+        owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me) });
+    }
+    if (url === '/api/shop/buy') {             // 买东西：装扮买一次永久生效，道具按张累加
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const it = shopItem(b.id);
+      if (!it) return json(res, 200, { ok: false, err: '没有这个商品' });
+      const me = normUser(db.users[s.user]);
+      if (!it.stack && shopOwned(me).indexOf(it.id) >= 0 && it.price > 0) {
+        return json(res, 200, { ok: false, err: '这个已经买过了' });
+      }
+      /* 改名卡：永久免费 1 张，领过就不再给 */
+      if (it.free1) {
+        if (me.renameGranted || (me.items && me.items[it.id] > 0)) {
+          return json(res, 200, { ok: false, err: '永久免费那张已经领过了' });
+        }
+        me.items = me.items || {};
+        me.items[it.id] = 1;
+        me.renameGranted = 1;
+        saveDb();
+        return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
+          owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
+          id: it.id, freeUsed: true });
+      }
+      /* 消耗品先看本周免费额度，用完再扣积分 */
+      const useFree = !!(it.weekly && shopTakeFree(me, it.id));
+      if (!useFree && it.price > 0) {
+        if ((me.chips || 0) < it.price) {
+          return json(res, 200, { ok: false, err: `积分不足（账户剩 ${me.chips || 0}，需要 ${it.price}）` });
+        }
+        me.chips = (me.chips || 0) - it.price;
+      }
+      if (it.stack) {
+        me.items = me.items || {};
+        me.items[it.id] = (me.items[it.id] || 0) + 1;
+      } else {
+        me.shop = me.shop || {};
+        me.shop[it.id] = 1;
+        /* 买到手直接换上（形象顺带把自己的立绘改掉，别人也看得到） */
+        me.equip = me.equip || {};
+        me.equip[it.slot] = it.id;
+        if (it.slot === 'style' && it.pic) me.pic = it.pic;
+      }
+      saveDb();
+      return json(res, 200, { ok: true, chips: me.chips || 0, items: SHOP_ITEMS,
+        owned: shopOwned(me), equip: shopEquip(me), bag: shopItems(me), free: shopFreeLeft(me),
+        id: it.id, freeUsed: useFree });
+    }
+    if (url === '/api/shop/equip') {           // 换：荷官 / 形象 / 牌背 / 桌布，只能换自己拥有的
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const me = normUser(db.users[s.user]);
+      /* 荷官可以选「随机」 */
+      if (String(b.id) === 'random') {
+        me.equip = me.equip || {};
+        me.equip.dealer = 'random';
+        saveDb();
+        return json(res, 200, { ok: true, equip: shopEquip(me), id: 'random' });
+      }
+      const it = shopItem(b.id);
+      if (!it) return json(res, 200, { ok: false, err: '没有这个商品' });
+      if (it.stack) return json(res, 200, { ok: false, err: '这个要在「我的道具」里用' });
+      if (shopOwned(me).indexOf(it.id) < 0) return json(res, 200, { ok: false, err: '还没买这个' });
+      me.equip = me.equip || {};
+      me.equip[it.slot] = it.id;
+      if (it.slot === 'style' && it.pic) me.pic = it.pic;
+      saveDb();
+      return json(res, 200, { ok: true, equip: shopEquip(me), id: it.id });
+    }
+    if (url === '/api/shop/use') {              // 用道具：扣一张库存（改名卡由客户端先改好昵称再调）
+      const s = validSession(t);
+      if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
+      const it = shopItem(b.id);
+      if (!it || !it.stack) return json(res, 200, { ok: false, err: '没有这个道具' });
+      const me = normUser(db.users[s.user]);
+      if (!(me.items && me.items[it.id] > 0)) return json(res, 200, { ok: false, err: '这张已经用完了' });
+      me.items[it.id] -= 1;
+      if (me.items[it.id] <= 0) delete me.items[it.id];
+      saveDb();
+      return json(res, 200, { ok: true, bag: shopItems(me), free: shopFreeLeft(me), id: it.id });
+    }
     if (url === '/api/buyin') {                 // 带入牌桌：账户积分 → 桌上积分
       const s = validSession(t);
       if (!s) return json(res, 200, { ok: false, code: 'KICK', err: '登录已失效，请重新登录' });
@@ -1397,6 +1622,7 @@ function sanitizeCfg(dc) {
     squidPriceBB: Math.max(1, Math.min(5, Math.round(num(dc.squidPriceBB, 2)))),
     squidProgressive: !!dc.squidProgressive,
     think: Math.max(0, Math.min(120, Math.round(num(dc.think, 20)))),
+    maxTimeCards: Math.max(0, Math.min(9, Math.round(num(dc.maxTimeCards, 2)))),  // 每人每局最多用几张加时卡
     dealSkip: !!dc.dealSkip          // 房主选「跳过发牌动画」时，全房都不播（纯表现层，不影响牌局）
   };
 }
