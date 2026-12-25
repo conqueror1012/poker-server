@@ -29,11 +29,12 @@ const INVITE_TTL = 0;   // 0 = 邀请码永不过期（只用一次），见 inv
 
 // 线上版本元信息：旧版客户端据此提示更新；每次发版同步 version / url / notes
 const APP_META = {
-  version: '4.38',
+  version: '4.39',
   url: 'https://4mq93jkf6avq9.doubao.link/app/app_17mbw56yj7n',
   notes: [
-    '商城全部商品和打赏礼物按新号 5 万积分、每日任务与榜单的真实收入重新定了价',
-    '榜单奖励改成额外奖励的量级，亲密度八档同步下调'
+    '牌桌座位改成荷官式半身立绘，座位信息重新排版，横竖屏都不遮挡不溢出',
+    '修改头像、牌桌形象、性别三者联动；道具购买统一收进商城，商城购买加二次确认',
+    '修复进牌桌无声音、每日任务条遮挡、商城小头像显示不全、酷飒潮女与默认女形象撞脸'
   ]
 };
 let db = { users: {}, invites: {}, gifts: {} };
@@ -165,6 +166,14 @@ const SHOP_ITEMS = [
 /* dealer 槽位多一个「随机」：不选人就交给每局随机 */
 /* 所有可用牌桌形象代码（头像与形象绑定，用同一个 key） */
 const PIC_ALL = ['m', 'f', 'm2', 'f2', 'pm1', 'pm2', 'pm3', 'pm4', 'pm5', 'pf1', 'pf2', 'pf3', 'pf4', 'pf5'];
+/* 形象自带性别：改形象时性别跟着走，三者（头像 / 牌桌形象 / 性别）永远一致 */
+function picGender(p) {
+  const k = String(p || '');
+  if (k.charAt(0) === 'p' && k.charAt(1) === 'm') return 'm';
+  if (k.charAt(0) === 'p' && k.charAt(1) === 'f') return 'f';
+  if (k === 'f' || k === 'f2') return 'f';
+  return 'm';
+}
 const PIC_ITEM = { m: 'st-m', f: 'st-f', m2: 'st-m2', f2: 'st-f2', pm1: 'st-pm1', pm2: 'st-pm2', pm3: 'st-pm3', pm4: 'st-pm4', pm5: 'st-pm5', pf1: 'st-pf1', pf2: 'st-pf2', pf3: 'st-pf3', pf4: 'st-pf4', pf5: 'st-pf5' };
 const SHOP_DEFAULT_EQUIP = { cardBack: 'cb-default', felt: 'felt-default', dealer: 'random', style: '' };
 function shopItem(id) { return SHOP_ITEMS.find(x => x.id === String(id || '')) || null; }
@@ -897,6 +906,8 @@ function handleApi(req, res, url, query) {
         if (shopOwned(u).indexOf(picItem) >= 0) {
           u.pic = b.pic; u.avatar = b.pic; touched = true;
           u.equip = u.equip || {}; u.equip.style = picItem;   // 设置页手动换形象，商城里的「使用中」跟着变
+          /* 只换形象、没指定性别时，性别按这套形象走（头像 / 形象 / 性别三者联动） */
+          if (b.gender !== 'm' && b.gender !== 'f') u.gender = picGender(b.pic);
         }
         else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
       }
@@ -1196,7 +1207,11 @@ function handleApi(req, res, url, query) {
       const u = normUser(db.users[s.user]);
       if (PIC_ALL.indexOf(b.avatar) >= 0) {
         const picItem = PIC_ITEM[b.avatar];
-        if (shopOwned(u).indexOf(picItem) >= 0) { u.pic = b.avatar; u.avatar = b.avatar; }
+        if (shopOwned(u).indexOf(picItem) >= 0) {
+          u.pic = b.avatar; u.avatar = b.avatar;
+          u.gender = picGender(b.avatar);   // 头像 / 牌桌形象 / 性别一起变
+          u.equip = u.equip || {}; u.equip.style = picItem;
+        }
         else return json(res, 200, { ok: false, err: '这个形象还没解锁' });
       }
       if (b.region != null) u.region = String(b.region || '其他').slice(0, 16);
